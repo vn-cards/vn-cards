@@ -26,7 +26,7 @@ body { display: flex; flex-direction: column; overflow: hidden; position: relati
 @supports (height: 100dvh) { body { height: 100dvh; } }
 
 #view {
-  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; outline: none;
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; outline: none; /* x: a swiped card never adds a sideways scrollbar */
   padding: calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 24px calc(16px + env(safe-area-inset-left));
 }
 #view > * { max-width: 640px; margin-left: auto; margin-right: auto; }
@@ -118,6 +118,24 @@ textarea { width: 100%; resize: vertical; }
 .answers { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin-top: 12px; }
 .answers button { flex-direction: column; gap: 1px; padding: 8px 6px; }
 .answers small { font-size: 0.75rem; opacity: 0.8; font-weight: 400; }
+
+/* Meaning cards: tap to flip, swipe to rate (js/swipe.js). pan-y leaves up-and-down drags to the page, so it scrolls. */
+.review { position: relative; transition: transform 0.18s ease-out, border-color 0.12s; }
+.review.dragging { transition: none; }
+.review.swipeable { touch-action: pan-y; -webkit-user-select: none; user-select: none; cursor: pointer; }
+.review.to-good { border-color: var(--ok); }
+.review.to-again { border-color: var(--bad); }
+/* the stamp sits on the side that stays on screen: Good top left as the card goes right, Again top right */
+.stamp { position: absolute; top: 10px; right: 12px; margin: 0; padding: 2px 10px; background: var(--surface); border: 2px solid currentColor; border-radius: 8px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; opacity: var(--sure, 0); pointer-events: none; }
+.to-good .stamp { color: var(--ok); left: 12px; right: auto; }
+.to-again .stamp { color: var(--bad); }
+.ghost { position: fixed; margin: 0; z-index: 30; pointer-events: none; transition: transform 0.3s ease-in, opacity 0.3s ease-in; }
+.review .tip { margin: 10px 0 0; text-align: center; }
+.review .tip:empty { display: none; }
+.foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.foot .hint { margin: 0; }
+button.linkbtn { background: none; border: 0; color: var(--accent); padding: 8px 0; }
+button.linkbtn[hidden] { display: none; }
 
 .cards .cardlink { display: block; color: var(--text); text-decoration: none; }
 .cards .w { font-weight: 600; }

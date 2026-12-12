@@ -11,6 +11,7 @@ import { AGAIN, HARD, GOOD, EASY, freshState, rate, preview, spanWords, dayStart
 import { parseCsv, cardsFromCsv, planImport, toCsv } from '../js/csv.js';
 import { SAMPLE } from '../js/sample.js';
 import { pickVoice } from '../js/speak.js';
+import { swipeVerdict, watchSwipe, SWIPE_MIN, TAP_MAX } from '../js/swipe.js';
 
 const out = document.getElementById('out');
 const results = { pass: 0, fail: 0, failures: [], done: false };
@@ -221,6 +222,48 @@ async function run() {
       ok(r.stores.kv.length === 1 && r.stores.kv[0][1].newPerDay === 10 && !('other' in r.stores.kv[0][1]), 'settings: known keys of the right type only');
       ok(!('unknown' in r.stores) && r.skipped === 7, 'unknown stores ignored; skipped ' + r.skipped);
     } finally { await a.destroy(); await b.destroy(); }
+  });
+
+  await test('swipe: a tap flips, a long sideways drag rates, short or up-and-down drags do nothing', () => {
+    ok(swipeVerdict(0, 0) === 'tap' && swipeVerdict(TAP_MAX - 1, -(TAP_MAX - 1)) === 'tap', 'small moves are taps');
+    ok(swipeVerdict(SWIPE_MIN, 5) === 'right' && swipeVerdict(-SWIPE_MIN - 40, 20) === 'left', 'past the line, mostly sideways');
+    ok(swipeVerdict(SWIPE_MIN - 1, 0) === null, 'short of the line: snap back');
+    ok(swipeVerdict(SWIPE_MIN + 20, SWIPE_MIN + 20) === null && swipeVerdict(5, 200) === null, 'diagonal or vertical: not a swipe');
+    const el = h('div', {}, h('button', { type: 'button' }, 'b'));
+    document.body.append(el);
+    const seen = [];
+    let on = true;
+    const stop = watchSwipe(el, {
+      enabled: () => on, onTap: () => seen.push('tap'), onDrag: (dx) => seen.push('drag'),
+      onCancel: () => seen.push('cancel'), onSwipe: (d) => seen.push(d),
+    });
+    const fire = (type, x, y, target = el) => target.dispatchEvent(new PointerEvent(type, { pointerId: 7, pointerType: 'touch', clientX: x, clientY: y, bubbles: true }));
+    const drag = (pts, target) => { fire('pointerdown', 100, 100, target); for (const [x, y] of pts.slice(0, -1)) fire('pointermove', x, y, target); const [x, y] = pts[pts.length - 1]; fire('pointerup', x, y, target); };
+    try {
+      drag([[102, 101]]);
+      ok(seen.join() === 'tap', 'tap: ' + seen.join());
+      seen.length = 0;
+      drag([[140, 102], [200, 105], [200, 105]]);
+      ok(seen[0] === 'drag' && seen[seen.length - 1] === 'right' && !seen.includes('tap'), 'swipe right: ' + seen.join());
+      seen.length = 0;
+      drag([[60, 100], [-10, 98], [-10, 98]]);
+      ok(seen[seen.length - 1] === 'left', 'swipe left: ' + seen.join());
+      seen.length = 0;
+      drag([[130, 100], [150, 100], [150, 100]]);
+      ok(seen[seen.length - 1] === 'cancel' && !seen.includes('right'), 'short drag snaps back: ' + seen.join());
+      seen.length = 0;
+      drag([[102, 160], [103, 260], [103, 260]]);
+      ok(seen.length === 0, 'up-and-down is left to the page: ' + seen.join());
+      drag([[300, 100], [300, 100]], el.querySelector('button'));
+      ok(seen.length === 0, 'a press on a button is left alone: ' + seen.join());
+      on = false;
+      drag([[300, 100], [300, 100]]);
+      ok(seen.length === 0, 'not watched while switched off');
+      on = true;
+      stop();
+      drag([[300, 100], [300, 100]]);
+      ok(seen.length === 0, 'stop() stops watching');
+    } finally { el.remove(); }
   });
 
   await test('release: the service worker caches this version, and every file it lists is served', async () => {

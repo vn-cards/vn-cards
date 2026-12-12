@@ -12,6 +12,7 @@ import { AGAIN, HARD, GOOD, EASY, rate, preview, spanWords, buildSession, requeu
 import { cardsFromCsv, planImport, toCsv } from './csv.js';
 import { SAMPLE, SAMPLE_TAG } from './sample.js';
 import { watchVoices, currentVoice, say } from './speak.js';
+import { watchSwipe, SWIPE_MIN } from './swipe.js';
 
 // Test mode (?test=1) only on this computer, never on the live site: no service worker (so the files on disk always
 // run), a handle for scripted checks, and a button that makes every practised card due now.
@@ -136,7 +137,7 @@ async function makeAllDue() {
 }
 
 // ---------- Practice ----------
-function newSession(s) { return { items: s.items.slice(), answered: 0, right: 0, seen: new Set(), current: null, phase: 'ask', typed: '', mistakes: [], ui: null }; }
+function newSession(s) { return { items: s.items.slice(), answered: 0, right: 0, seen: new Set(), current: null, phase: 'ask', typed: '', mistakes: [], ui: null, undo: null }; }
 
 /** Start from Today's button: draw the first card inside the tap, so it can be said aloud and the keyboard can open. */
 function startSession() {
@@ -176,13 +177,90 @@ function drawReview() {
     input,
     feedback: h('div', { class: 'feedback', 'aria-live': 'polite' }),
     buttons: h('div', { class: 'answers' }),
+    tip: h('p', { class: 'hint tip' }),
+    stamp: h('div', { class: 'stamp', 'aria-hidden': 'true' }),
+    undo: h('button', { type: 'button', class: 'linkbtn', hidden: true, onclick: () => undo() }, '↶ Undo last answer'),
   };
+  r.ui.card = h('div', { class: 'card review' }, r.ui.stamp, r.ui.label, r.ui.prompt, r.ui.input, r.ui.feedback, r.ui.buttons, r.ui.tip);
+  watchMeaningSwipes(r.ui.card);
   setView(
     h('div', { class: 'top' }, h('h1', { text: 'Practice' }), r.ui.left),
-    h('div', { class: 'card review' }, r.ui.label, r.ui.prompt, r.ui.input, r.ui.feedback, r.ui.buttons),
-    h('p', { class: 'hint' }, h('a', { href: '#today', text: 'Stop for now' }), ' · answers are saved as you go'),
+    r.ui.card,
+    h('div', { class: 'foot' }, h('p', { class: 'hint' }, h('a', { href: '#today', text: 'Stop for now' }), ' · answers are saved as you go'), r.ui.undo),
   );
   show(r.items[0]);
+}
+
+// ---------- Meaning cards: tap to flip, swipe to rate ----------
+const COARSE = () => matchMedia('(pointer: coarse)').matches;
+const CALM = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** The tip under a Meaning card: how to flip it, then how to rate it, by touch or by keys. */
+function meaningTip(phase) {
+  if (phase === 'ask') return COARSE() ? 'Tap the card to see the meaning.' : 'Space or Enter shows the meaning.';
+  return COARSE() ? 'Swipe right: Good · swipe left: Again.' : 'Keys: 1 Again · 2 Hard · 3 Good · 4 Easy.';
+}
+
+/** Tap or swipe on a Meaning card. Before the flip, any tap or swipe shows the meaning; after it, a swipe rates. */
+function watchMeaningSwipes(card) {
+  const live = () => { const r = app.session; return r && r.ui && r.ui.card === card && r.current && r.current.kind === 'mean' ? r : null; };
+  watchSwipe(card, {
+    enabled: () => !!live(),
+    onTap: () => { const r = live(); if (r && r.phase === 'ask') reveal(); },
+    onDrag: (dx) => {
+      const r = live();
+      if (!r || r.phase !== 'shown') return;
+      card.classList.add('dragging');
+      card.style.transform = `translateX(${dx}px) rotate(${dx / 40}deg)`;
+      const good = dx > 0, sure = Math.min(1, Math.abs(dx) / SWIPE_MIN);
+      card.style.setProperty('--sure', String(sure)); // the stamp's opacity (app.css)
+      card.classList.toggle('to-good', good);
+      card.classList.toggle('to-again', !good);
+      r.ui.stamp.textContent = good ? 'Good' : 'Again';
+    },
+    onCancel: () => settleCard(card),
+    onSwipe: (dir) => {
+      const r = live();
+      if (!r) return;
+      if (r.phase === 'ask') { settleCard(card); reveal(); return; }
+      if (r.phase !== 'shown') { settleCard(card); return; }
+      flyOff(card, dir === 'right' ? 1 : -1);
+      answer(dir === 'right' ? GOOD : AGAIN, []); // inside the gesture, so the next word can be said aloud
+    },
+  });
+}
+
+/** Put the card back in place: animated after a cancelled drag, at once when `now` (the next card is already on it). */
+function settleCard(card, now = false) {
+  if (now) card.classList.add('dragging'); else card.classList.remove('dragging');
+  card.classList.remove('to-good', 'to-again');
+  card.removeAttribute('style'); // drops the drag's transform and --sure; the CSS transition animates the way back
+  card.querySelector('.stamp').textContent = '';
+  if (now) requestAnimationFrame(() => card.classList.remove('dragging'));
+}
+
+/** A copy of the swiped card flies off the screen while the real one already shows the next card. */
+function flyOff(card, dir) {
+  const moved = card.style.transform;
+  const box = card.getBoundingClientRect();
+  const stampText = card.querySelector('.stamp').textContent;
+  // copy before settling, with no inline style attribute anywhere in it (inline styles go through the CSSOM only)
+  card.removeAttribute('style');
+  const ghost = CALM() ? null : card.cloneNode(true);
+  settleCard(card, true);
+  if (!ghost) return;
+  ghost.querySelectorAll('[id]').forEach((e) => e.removeAttribute('id'));
+  ghost.classList.remove('dragging', 'to-good', 'to-again');
+  ghost.classList.add('ghost', dir > 0 ? 'to-good' : 'to-again');
+  ghost.setAttribute('aria-hidden', 'true');
+  Object.assign(ghost.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, transform: moved });
+  ghost.style.setProperty('--sure', '1');
+  ghost.querySelector('.stamp').textContent = stampText || (dir > 0 ? 'Good' : 'Again');
+  document.body.append(ghost);
+  ghost.getBoundingClientRect(); // start from where the finger let go
+  ghost.style.transform = `translateX(${dir * Math.max(window.innerWidth, 400)}px) rotate(${dir * 14}deg)`;
+  ghost.style.opacity = '0';
+  setTimeout(() => ghost.remove(), 350);
 }
 
 const hearBtn = (text) => (currentVoice() ? h('button', { type: 'button', class: 'small', 'aria-label': 'Hear it', onclick: () => say(text) }, '🔊 Hear it') : null);
@@ -199,6 +277,9 @@ function show(item) {
   r.mistakes = [];
   ui.left.textContent = `${r.items.length} left`;
   ui.feedback.replaceChildren();
+  ui.card.classList.toggle('swipeable', item.kind === 'mean');
+  ui.tip.textContent = item.kind === 'mean' ? meaningTip('ask') : '';
+  ui.undo.hidden = !r.undo;
   const tags = item.card.tags.length ? h('small', { class: 'muted', text: item.card.tags.join(' · ') }) : null;
   if (item.kind === 'spell') {
     ui.label.textContent = 'Write it in Vietnamese';
@@ -299,6 +380,7 @@ function reveal() {
   const p = previewNow(r.current);
   ui.feedback.replaceChildren(h('p', { class: 'en', text: card.en || '(no meaning on this card)' }), card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null);
   ui.buttons.replaceChildren(ratingBtn(AGAIN, 'Again', p[AGAIN]), ratingBtn(HARD, 'Hard', p[HARD]), ratingBtn(GOOD, 'Good', p[GOOD], 'primary'), ratingBtn(EASY, 'Easy', p[EASY]));
+  ui.tip.textContent = meaningTip('shown');
 }
 
 /** Record an answer, then show the next item at once (saying it inside this tap) and save in the background. */
@@ -308,27 +390,77 @@ function answer(rating, mistakes) {
   const item = r.current, now = Date.now();
   const next = rate(item.state || freshState(item.card.id, item.kind, now), rating, now);
   const entry = { id: newId(now), key: item.key, at: now, rating, mistakes, answer: (r.typed || '').slice(0, 200) };
+  const wasSeen = r.seen.has(item.key), rightAdded = !wasSeen && rating >= HARD && !mistakes.length ? 1 : 0;
+  // one step of undo: everything needed to put this answer back as if it had not been given
+  r.undo = { items: r.items, item, before: item.state, after: next, logId: entry.id, wasSeen, rightAdded, rating };
   r.answered++;
-  if (!r.seen.has(item.key) && rating >= HARD && !mistakes.length) r.right++;
+  r.right += rightAdded;
   r.seen.add(item.key);
   r.items = requeue(r.items.slice(1), item, next, now);
   r.current = null;
-  app.busy = true;
-  db.batch([{ store: 'states', put: next }, { store: 'log', put: entry }])
-    .then(requestPersist)
-    .catch((e) => toast('Couldn’t save that answer: ' + ((e && e.message) || e), 8000))
-    .finally(() => { app.busy = false; });
+  save([{ store: 'states', put: next }, { store: 'log', put: entry }], 'Couldn’t save that answer: ');
   if (r.items.length) { sayPrompt(r.items[0]); show(r.items[0]); } else drawDone();
 }
 
-function drawDone() {
+/** Write in the background; holds off an update's reload until it's done. (Writes run in the order they're made.) */
+function save(ops, failMsg) {
+  app.busy = true;
+  db.batch(ops)
+    .then(requestPersist)
+    .catch((e) => toast(failMsg + ((e && e.message) || e), 8000))
+    .finally(() => { app.busy = false; });
+}
+
+const RATING_WORDS = { [AGAIN]: 'Again', [HARD]: 'Hard', [GOOD]: 'Good', [EASY]: 'Easy' };
+
+/**
+ * Take back the last answer of this session: the card's schedule goes back to what it was (a card that was new is new
+ * again), the answer leaves the log, and the card is shown again. One step only: undo, then answer, then undo again.
+ */
+function undo() {
+  const r = app.session, u = r && r.undo;
+  if (!u) return;
+  r.undo = null;
+  r.items = u.items;
+  r.answered--;
+  r.right -= u.rightAdded;
+  if (!u.wasSeen) r.seen.delete(u.item.key);
+  save([{ store: 'log', del: u.logId }, u.before ? { store: 'states', put: u.before } : { store: 'states', del: u.after.id }], 'Couldn’t undo: ');
+  toast(`Took back “${RATING_WORDS[u.rating]}” on ${u.item.card.vi}.`, 2500);
+  sayPrompt(r.items[0]);
+  if (r.ui && r.ui.card.isConnected) show(r.items[0]);
+  else { drawReview(); settle(); } // from the Done screen
+}
+
+/**
+ * Keys on a computer. Meaning cards: Space or Enter shows the meaning, then 1–4 rate it (Enter = Good). Ctrl+Z or ⌘Z
+ * takes back the last answer, except while the answer box has text in it (there it undoes typing, as usual).
+ */
+function onKey(e) {
   const r = app.session;
-  app.session = null;
+  if (!r || !r.ui || location.hash !== '#review' || e.isComposing || e.keyCode === 229 || e.altKey) return;
+  const at = e.target instanceof Element ? e.target : null;
+  const inBox = at && at.closest('input, textarea, select');
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+    if (r.undo && !(inBox && inBox.value)) { e.preventDefault(); undo(); }
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || inBox || (at && at.closest('button, a'))) return;
+  if (!r.current || r.current.kind !== 'mean') return;
+  if (r.phase === 'ask' && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); reveal(); }
+  else if (r.phase === 'shown' && /^[1-4]$/.test(e.key)) { e.preventDefault(); answer(Number(e.key), []); }
+  else if (r.phase === 'shown' && e.key === 'Enter') { e.preventDefault(); answer(GOOD, []); }
+}
+
+function drawDone() {
+  const r = app.session; // kept until you leave practice, so the last answer can still be undone from here
   setView(
     h('div', { class: 'top' }, h('h1', { text: 'Done for now' })),
     h('div', { class: 'card' },
       r && r.answered ? h('p', { text: `${plural(r.answered, 'answer')} · ${r.right} of ${r.seen.size} right the first time.` }) : h('p', { text: 'Nothing is due right now.' }),
-      h('a', { class: 'btn', href: '#today' }, 'Back to Today')),
+      h('div', { class: 'row' },
+        h('a', { class: 'btn', href: '#today' }, 'Back to Today'),
+        r && r.undo ? h('button', { type: 'button', onclick: () => undo() }, '↶ Undo last answer') : null)),
   );
 }
 
@@ -612,6 +744,7 @@ async function main() {
   watchVoices();
   keepShellInPlace();
   window.addEventListener('hashchange', route);
+  document.addEventListener('keydown', onKey);
   registerSW();
   await route();
   if (TEST) globalThis.__app = { app, db, VERSION }; // only in test mode, for scripted checks
