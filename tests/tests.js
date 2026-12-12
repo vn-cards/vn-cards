@@ -5,7 +5,7 @@
 import { APP, VERSION } from '../js/config.js';
 import { h } from '../js/ui.js';
 import { makeDb, STORES } from '../js/db.js';
-import { makeBackup, readBackup, SANITIZE, BACKUP_KIND, sanitizeSettings, sanitizeCard, sanitizeState, sanitizeLog, cleanTags } from '../js/io.js';
+import { makeBackup, readBackup, SANITIZE, BACKUP_KIND, BACKUP_FORMAT, sanitizeSettings, sanitizeCard, sanitizeState, sanitizeLog, cleanTags } from '../js/io.js';
 import { check, analyze, syllables, plain, variants, sameSpelling, codeLabel, retone, letterSwaps, spellingChoices } from '../js/viet.js';
 import { AGAIN, HARD, GOOD, EASY, freshState, rate, preview, spanWords, dayStart, buildSession, requeue, slips, nextDue } from '../js/srs.js';
 import { parseCsv, cardsFromCsv, planImport, toCsv } from '../js/csv.js';
@@ -199,6 +199,41 @@ async function run() {
     ok(back.vi === 'bánh mì' && back.en === 'bread, sandwich' && back.note === 'say "mì"' && back.tags.join() === 'food,street', 'export → import ' + JSON.stringify(back));
   });
 
+  await test('csv: an exported cell never starts a spreadsheet formula, and reads back unchanged', () => {
+    const risky = ['=1+1', '+84 90', '-5', '@SUM(A1)', '=cmd|\' /C calc\'!A0', "'=kept", "''-kept", '=HYPERLINK("x","y"), z'];
+    const cards = risky.map((x, i) => ({ vi: 'từ ' + i, en: x, note: x, tags: [x.replace(/[,;]/g, ''), 'b'] }));
+    cards.push({ vi: '=A1', en: "'plain", note: 'a = b', tags: [] });
+    const csv = toCsv(cards);
+    const rows = parseCsv(csv).slice(1);
+    ok(rows.length === cards.length, 'one row per card');
+    for (const r of rows) for (const f of r) ok(!/^[=+\-@\t\r\n]/.test(f), 'a cell that would run as a formula: ' + f);
+    ok(rows[0][1] === "'=1+1" && rows[5][1] === "''=kept", 'one apostrophe in front: ' + rows[0][1] + ' ' + rows[5][1]);
+    ok(rows[8][0] === "'=A1" && rows[8][1] === "'plain" && rows[8][2] === 'a = b', 'only cells that start like a formula are touched');
+    const back = cardsFromCsv(csv).cards;
+    ok(back.length === cards.length, 'all read back');
+    back.forEach((b, i) => ok(b.vi === cards[i].vi && b.en === cards[i].en && b.note === cards[i].note && b.tags.join('|') === cards[i].tags.join('|'), 'reads back unchanged: ' + JSON.stringify(b)));
+  });
+
+  await test('srs: dates from a wrong clock or a hand-made backup never stop practice or count as today', () => {
+    const base = { ...rate(rate(freshState('c1', 'spell', T0 - 9 * DAY), GOOD, T0 - 9 * DAY), GOOD, T0 - 8 * DAY), due: T0 - MIN };
+    for (const s of [{ ...base, last_review: T0 + 400 * DAY }, { ...base, last_review: 8.64e15, due: 8.64e15 }, { ...base, last_review: -8.64e15, due: -8.64e15 }, { ...base, stability: 0, difficulty: 0 }]) {
+      ok(sanitizeState(s), 'the backup check lets it in, so practice must cope: ' + JSON.stringify(s));
+      const p = preview(s, T0);
+      ok([AGAIN, HARD, GOOD, EASY].every((r) => Number.isFinite(p[r]) && p[r] > 0), 'previews: ' + JSON.stringify(p));
+      for (const r of [AGAIN, HARD, GOOD, EASY]) {
+        const n = rate(s, r, T0);
+        ok(n.due > T0 && sanitizeState(n), 'answering gives a state that is due later and restores from a backup: ' + JSON.stringify(n));
+      }
+    }
+    const cards = Array.from({ length: 5 }, (_, i) => ({ id: 'c' + i, vi: 'từ ' + i, en: '', note: '', tags: [], added: T0 - DAY, order: i, source: 'test' }));
+    const settings = sanitizeSettings({ newPerDay: 3, mean: false });
+    const ahead = ['x1', 'x2', 'x3', 'c4'].map((id) => ({ ...freshState(id, 'spell', T0 + 400 * DAY), due: T0 + 500 * DAY }));
+    const s = buildSession({ cards, states: ahead, log: [{ at: T0 + 400 * DAY, mistakes: [] }, { at: T0 - MIN, mistakes: [] }], settings, now: T0 });
+    ok(s.newCards === 3 && s.items.length === 3, `states dated in the future don't use up today's new cards: ${s.newCards}`);
+    ok(s.doneToday === 1, 'answers dated in the future are not "answered today": ' + s.doneToday);
+    ok(slips([{ at: T0 + 400 * DAY, mistakes: ['nomarks'] }], T0).length === 0, 'nor slips of the last 7 days');
+  });
+
   await test('records: settings, cards, states and log entries are checked field by field', () => {
     const s = sanitizeSettings({ newPerDay: 500, spell: false, mean: false, sayPrompt: 'yes', extra: 1 });
     ok(s.newPerDay === 100 && s.spell === true && s.sayPrompt === true && !('extra' in s), 'clamped, one kind kept on, wrong types dropped ' + JSON.stringify(s));
@@ -213,6 +248,14 @@ async function run() {
     const l = sanitizeLog({ id: 'l1', key: 'a1:spell', at: 5, rating: 1, mistakes: ['tone:hỏi/ngã', 5, 'x'.repeat(50)], answer: 'nghỉ', more: 1 });
     ok(l && l.mistakes.join() === 'tone:hỏi/ngã' && !('more' in l), JSON.stringify(l));
     ok(!sanitizeLog({ id: 'l1', key: 'a1:spell', at: 5, rating: 7 }) && !sanitizeLog({ id: 'l1', key: 'a1', at: 5, rating: 1 }), 'bad log entries refused');
+    // names every object has (constructor, __proto__…) are plain text here, as ids and as slip codes
+    const odd = JSON.parse('{"id":"__proto__","vi":"a","added":1,"__proto__":{"en":"from the prototype","note":"x"},"constructor":{"prototype":{"note":"x"}}}');
+    const oc = sanitizeCard(odd);
+    ok(oc && oc.id === '__proto__' && oc.en === '' && oc.note === '' && Object.keys(oc).join() === 'id,vi,en,note,tags,added,order,source' && {}.en === undefined, JSON.stringify(oc));
+    for (const code of ['constructor', 'constructor:a/b', '__proto__:x', 'toString', 'hasOwnProperty:y']) {
+      ok(typeof codeLabel(code) === 'string' && !/function|\[object/.test(codeLabel(code)), 'slip code shown as plain text: ' + codeLabel(code));
+    }
+    ok(sanitizeSettings(JSON.parse('{"__proto__":{"newPerDay":99},"theme":["dark"],"newPerDay":"5"}')).newPerDay === 10, 'settings: own keys of the right type only');
   });
 
   await test('sample words: every card is valid and checks as right against itself', () => {
@@ -255,6 +298,9 @@ async function run() {
       ok((await b.all('cards')).length === 0 && (await b.all('states')).length === 0, 'batch delete');
 
       for (const bad of ['', 'not json', '{}', 'null', JSON.stringify({ kind: 'other-backup', stores: {} })]) throws(() => readBackup(bad), 'refused: ' + bad);
+      for (const format of [undefined, '1', 0, 1.5, BACKUP_FORMAT + 1]) throws(() => readBackup(JSON.stringify({ kind: BACKUP_KIND, format, stores: {} })), 'refused: format ' + format);
+      throws(() => readBackup('['.repeat(200000) + ']'.repeat(200000)), 'a deeply nested file is refused, not a crash');
+      ok(readBackup(JSON.stringify({ kind: BACKUP_KIND, format: 1, stores: { cards: { length: 5 }, states: 'x', log: null } })).count === 0, 'stores that are not lists hold nothing');
       const r = readBackup(JSON.stringify({ kind: BACKUP_KIND, format: 1, stores: {
         cards: [{ ...card, extra: 'dropped' }, { ...card, id: '<bad id>' }, { ...card, vi: '' }, null],
         states: [state, { ...state, stability: 'high' }],

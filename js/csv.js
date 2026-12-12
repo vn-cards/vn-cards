@@ -55,7 +55,7 @@ export function cardsFromCsv(text) {
   const cards = [];
   let skipped = 0;
   for (const r of rows.slice(header ? 1 : 0)) {
-    const get = (k) => (at[k] !== undefined && r[at[k]] !== undefined ? r[at[k]].normalize('NFC').trim() : '');
+    const get = (k) => (at[k] !== undefined && r[at[k]] !== undefined ? unguard(r[at[k]].normalize('NFC').trim()) : '');
     const vi = get('vi').replace(/\s+/g, ' ');
     if (!vi || vi.length > MAX_WORD) { skipped++; continue; }
     cards.push({ vi, en: get('en').slice(0, MAX_MEANING), note: get('note').slice(0, MAX_TEXT), tags: cleanTags(get('tags')) });
@@ -77,8 +77,16 @@ export function planImport(existing, incoming) {
   return { add, dupes };
 }
 
+// A spreadsheet runs a cell that starts with = + - or @ (or a tab or line break before one) as a formula, even inside
+// quotes, and a formula can fetch from other sites or start programs (Excel's DDE). Cards can come from someone else's
+// file, so the export puts an apostrophe in front of such a cell: the spreadsheet then shows it as text. Import takes
+// that one apostrophe off again, so a file exported here reads back unchanged.
+const FORMULA = /^'*[=+\-@\t\r\n]/;
+const guard = (s) => (FORMULA.test(s) ? "'" + s : s);
+const unguard = (s) => (s[0] === "'" && FORMULA.test(s.slice(1)) ? s.slice(1) : s);
+
 const cell = (v) => {
-  const s = String(v ?? '');
+  const s = guard(String(v ?? ''));
   return /[",;\t\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 };
 

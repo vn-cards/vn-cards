@@ -5,6 +5,7 @@
 import { APP, VERSION } from './config.js';
 
 export const BACKUP_KIND = APP + '-backup';
+export const BACKUP_FORMAT = 1; // raise when the file's layout changes; a file with a newer number is refused, not guessed at
 const MAX_RECORDS = 200000;
 export const MAX_TEXT = 2000;
 export const MAX_WORD = 200; // the Vietnamese side of a card
@@ -100,7 +101,7 @@ export const SANITIZE = { kv: sanitizeKv, cards: sanitizeCard, states: sanitizeS
 
 /** dump: db.dump()'s { store: [records] }. */
 export function makeBackup(dump, now = Date.now()) {
-  return JSON.stringify({ kind: BACKUP_KIND, format: 1, appVersion: VERSION, exportedAt: new Date(now).toISOString(), stores: dump });
+  return JSON.stringify({ kind: BACKUP_KIND, format: BACKUP_FORMAT, appVersion: VERSION, exportedAt: new Date(now).toISOString(), stores: dump });
 }
 
 /** Check a backup file. Returns { stores, count, skipped }, ready for db.load; throws on anything that isn't one. */
@@ -108,6 +109,8 @@ export function readBackup(text) {
   let o;
   try { o = JSON.parse(text); } catch { throw new Error(`Not a ${APP} backup (not valid JSON).`); }
   if (!o || o.kind !== BACKUP_KIND || !o.stores || typeof o.stores !== 'object') throw new Error(`Not a ${APP} backup.`);
+  if (!Number.isInteger(o.format) || o.format < 1) throw new Error(`Not a ${APP} backup (no format number).`);
+  if (o.format > BACKUP_FORMAT) throw new Error(`This backup was made by a newer ${APP}. Update the app, then restore it.`);
   const stores = {};
   let count = 0, skipped = 0;
   for (const [name, check] of Object.entries(SANITIZE)) {

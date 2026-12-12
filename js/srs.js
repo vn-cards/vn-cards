@@ -7,23 +7,25 @@ import { KINDS } from './io.js';
 export const AGAIN = 1, HARD = 2, GOOD = 3, EASY = 4;
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 export const ROLLOVER_HOUR = 3; // a new day starts at 3 am, so a late evening still counts as the same day
+const MAX_DAYS = 1e6; // the most days io.sanitizeState accepts, so a state saved here always restores from a backup
 const SOON = 20 * MIN; // an item due again within this stays in the session (a learning step)
 
 // retention 0.9: aim to still know 9 in 10 cards when they come back. Fuzz spreads out cards learned together.
 const scheduler = fsrs(generatorParameters({ request_retention: 0.9, maximum_interval: 3650, enable_fuzz: true }));
 
-function toCard(s) {
+/** now: a last review later than now (a clock that was wrong, or a hand-made backup) would make FSRS throw: use now. */
+function toCard(s, now) {
   return {
     due: new Date(s.due), stability: s.stability, difficulty: s.difficulty, elapsed_days: s.elapsed_days,
     scheduled_days: s.scheduled_days, learning_steps: s.learning_steps, reps: s.reps, lapses: s.lapses, state: s.state,
-    last_review: s.last_review === null ? undefined : new Date(s.last_review),
+    last_review: s.last_review === null ? undefined : new Date(Math.min(s.last_review, now)),
   };
 }
 
 function toStored(c, cardId, kind, introduced) {
   return {
     id: `${cardId}:${kind}`, card: cardId, kind, due: +c.due, stability: c.stability, difficulty: c.difficulty,
-    elapsed_days: c.elapsed_days || 0, scheduled_days: c.scheduled_days || 0, learning_steps: c.learning_steps || 0,
+    elapsed_days: Math.min(c.elapsed_days || 0, MAX_DAYS), scheduled_days: Math.min(c.scheduled_days || 0, MAX_DAYS), learning_steps: c.learning_steps || 0,
     reps: c.reps, lapses: c.lapses, state: c.state, last_review: c.last_review ? +c.last_review : null, introduced,
   };
 }
@@ -33,13 +35,13 @@ export function freshState(cardId, kind, now) { return toStored(createEmptyCard(
 
 /** Answer an item: 1 again · 2 hard · 3 good · 4 easy. Returns the new state to save. */
 export function rate(stored, rating, now) {
-  const { card } = scheduler.next(toCard(stored), new Date(now), rating);
+  const { card } = scheduler.next(toCard(stored, now), new Date(now), rating);
   return toStored(card, stored.card, stored.kind, stored.introduced);
 }
 
 /** How long until the item comes back for each answer: { 1: ms, 2: ms, 3: ms, 4: ms }. */
 export function preview(stored, now) {
-  const r = scheduler.repeat(toCard(stored), new Date(now));
+  const r = scheduler.repeat(toCard(stored, now), new Date(now));
   return { 1: +r[1].card.due - now, 2: +r[2].card.due - now, 3: +r[3].card.due - now, 4: +r[4].card.due - now };
 }
 
@@ -73,9 +75,9 @@ export function buildSession({ cards, states, log = [], settings, now }) {
   const kinds = KINDS.filter((k) => settings[k]);
   const cardById = new Map(cards.map((c) => [c.id, c]));
   const stateById = new Map(states.map((s) => [s.id, s]));
-  const start = dayStart(now);
+  const start = dayStart(now), end = start + DAY; // dates past today (a wrong clock, a hand-made backup) never count as today
   const due = states.filter((s) => kinds.includes(s.kind) && cardById.has(s.card) && s.due <= now).sort((a, b) => a.due - b.due);
-  const introducedToday = new Set(states.filter((s) => s.introduced >= start).map((s) => s.card));
+  const introducedToday = new Set(states.filter((s) => s.introduced >= start && s.introduced < end).map((s) => s.card));
   const slots = Math.max(0, settings.newPerDay - introducedToday.size);
   const started = new Set(states.map((s) => s.card));
   // cards never practised, then cards with a kind not yet started (a kind switched on later)
@@ -90,7 +92,7 @@ export function buildSession({ cards, states, log = [], settings, now }) {
   const dueOf = (kind) => due.filter((s) => s.kind === kind).map((s) => ({ key: s.id, card: cardById.get(s.card), kind, state: s }));
   // all writing first, then all meaning, so a phone's keyboard stays up through the typing part
   const items = [...dueOf('spell'), ...fresh('spell'), ...dueOf('mean'), ...fresh('mean')];
-  return { items, due: due.length, fresh: items.length - due.length, newCards: newCards.length, doneToday: log.filter((l) => l.at >= start).length };
+  return { items, due: due.length, fresh: items.length - due.length, newCards: newCards.length, doneToday: log.filter((l) => l.at >= start && l.at < end).length };
 }
 
 /** After an answer: put the item back in the session if it is due again soon (a learning step), a few items later. */
@@ -112,6 +114,6 @@ export function nextDue(states, settings) {
 export function slips(log, now, days = 7) {
   const since = now - days * DAY;
   const counts = new Map();
-  for (const l of log) if (l.at >= since) for (const c of l.mistakes) counts.set(c, (counts.get(c) || 0) + 1);
+  for (const l of log) if (l.at >= since && l.at <= now) for (const c of l.mistakes) counts.set(c, (counts.get(c) || 0) + 1);
   return [...counts].map(([code, n]) => ({ code, n })).sort((a, b) => b.n - a.n || (a.code < b.code ? -1 : 1));
 }

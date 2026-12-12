@@ -4,7 +4,10 @@ Fails (exit 1) if the files that would be published:
   - include a file type that isn't on the allow-list, a data file not on ALLOWED_DATA, or a private path
   - contain any string from .private/never-publish.txt (one per line; never committed, and must not be empty)
   - contain a personal folder path (C:\\Users\\..., /Users/..., /home/...) or an e-mail address other than noreply ones
-  - let the app or its test pages reference an outside address, or use innerHTML / eval-like calls
+  - let the app or its test pages reference an outside address, or use innerHTML / eval-like calls, a way to build
+    a page from text, a way to send data other than fetch (which the CSP keeps on this site), or a way to leave the page
+  - hold a file in vendor/ whose SHA-256 isn't the one pinned in VENDOR_SHA256 (third-party code changes only on purpose)
+  - put a frame, plugin, form, <base> or timed redirect in a page, or leave out the no-referrer meta
   - carry a Content Security Policy with any directive or source not on the allow-list below, or load anything before it
   - leave an app file out of the service worker's offline list, or list a file that doesn't exist
   - let the service worker's cache version drift from js/config.js (APP + VERSION)
@@ -17,6 +20,7 @@ to CSP_ALLOWED (and to its pages); one that ships a model adds its files to ALLO
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import subprocess
 import sys
@@ -30,7 +34,22 @@ BINARY_EXT = {".png"}
 APP_FILES = ["index.html", "sw.js", "manifest.webmanifest", "app.css"]
 SW_MUST_CACHE = ("js/", "icons/", "vendor/")  # every published file under these folders must be in sw.js FILES
 TEST_EXEMPT = {"js/app.js"}  # runs the app when imported; everything else in js/ is imported by tests/tests.js
-CODE_BAN = [r"\.innerHTML\b", r"\.outerHTML\b", r"insertAdjacentHTML", r"document\.write", r"\beval\s*\(", r"new\s+Function\s*\("]
+CODE_BAN = [
+    # text run as a page or as code
+    r"\.innerHTML\b", r"\.outerHTML\b", r"insertAdjacentHTML", r"document\.write", r"\beval\s*\(", r"new\s+Function\s*\(",
+    r"\[\s*['\"`](?:inner|outer)HTML", r"setHTMLUnsafe", r"createContextualFragment", r"parseFromString", r"srcdoc",
+    r"javascript:", r"set(?:Timeout|Interval)\s*\(\s*['\"`]", r"\bimport\s*\(", r"importScripts",
+    # ways out that aren't fetch (the CSP's connect-src covers most; WebRTC and leaving the page it can't)
+    r"XMLHttpRequest", r"WebSocket", r"EventSource", r"sendBeacon", r"RTCPeerConnection",
+    r"window\.open\s*\(", r"location\.(?:assign|replace)\s*\(", r"location(?:\.href)?\s*=[^=]",
+]
+# Third-party code, pinned: SHA-256 of each file in vendor/ (line ends as LF). To update one on purpose: replace the
+# file, check it against its source (THIRD_PARTY_NOTICES.md), then put the new hash here.
+VENDOR_SHA256 = {
+    "vendor/ts-fsrs.js": "ad4a4b3b7e259fcbf02764454c8f9db4ea3bf5aae2f473198129ecb7728f1a19",
+}
+HTML_BAN = [r"<(?:iframe|frame|object|embed|base|form)\b", r"http-equiv=[\"']?refresh"]
+REFERRER = '<meta name="referrer" content="no-referrer">'
 CSP_ALLOWED = {
     "default-src": {"'none'"}, "script-src": {"'self'"}, "style-src": {"'self'"}, "img-src": {"'self'"},
     "connect-src": {"'self'"}, "worker-src": {"'self'"}, "manifest-src": {"'self'"},
@@ -88,6 +107,11 @@ def check_csp(html_name: str, t: str, errors: list[str]) -> None:
         errors.append(f"inline event handler in {html_name}")
     if re.search(r"\sstyle=", t) or "<style" in t:
         errors.append(f"inline style in {html_name} (the CSP blocks it: use the stylesheet)")
+    for pat in HTML_BAN:
+        if re.search(pat, t, re.I):
+            errors.append(f"banned markup {pat} in {html_name}")
+    if REFERRER not in t:
+        errors.append(f"no no-referrer meta in {html_name}")
 
 
 def main() -> int:
@@ -113,6 +137,8 @@ def main() -> int:
             errors.append(f"file over 5 MB: {f}")
         if ext not in BINARY_EXT:
             texts[f] = data.decode("utf-8", errors="replace")
+        if f.startswith("vendor/") and hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest() != VENDOR_SHA256.get(f):
+            errors.append(f"{f} is not the pinned copy (VENDOR_SHA256): third-party code changed, or a new file isn't pinned")
 
     np_file = ROOT / ".private" / "never-publish.txt"
     never = []
@@ -143,7 +169,7 @@ def main() -> int:
                 errors.append(f"banned call {pat} in {f}")
     for f in pages:
         t = texts[f]
-        for u in re.findall(r"(?:https?|wss?|ftp)://[^\s'\"`)]+", t):
+        for u in re.findall(r"(?:https?|wss?|ftp)://[^\s'\"`)]+", t, re.I):
             if u not in OK_URLS:
                 errors.append(f"outside address in {f}: {u}")
         if re.search(r"""(?:src=|href=|url\(|['"`])\s*//[A-Za-z0-9]""", t):
@@ -162,6 +188,9 @@ def main() -> int:
     for f in files:
         if (f.startswith(SW_MUST_CACHE) or f in APP_FILES) and f != "sw.js" and not f.endswith(".py") and f not in listed:
             errors.append(f"service worker does not cache {f}")
+    for f in VENDOR_SHA256:
+        if f not in files:
+            errors.append(f"VENDOR_SHA256 pins {f}, which isn't published")
     for f in listed:
         if f != "./" and f not in files:
             errors.append(f"service worker lists {f}, which isn't published (its install would fail)")

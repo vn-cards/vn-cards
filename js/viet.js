@@ -245,6 +245,7 @@ export function codeLabel(code) {
   };
   if (Object.hasOwn(fixed, code)) return fixed[code];
   const [kind, p] = String(code).split(':');
-  const what = { tone: 'tone', mark: 'mark', initial: 'first letters', final: 'ending', vowel: 'vowel' }[kind] || kind;
+  const kinds = { tone: 'tone', mark: 'mark', initial: 'first letters', final: 'ending', vowel: 'vowel' };
+  const what = Object.hasOwn(kinds, kind) ? kinds[kind] : kind; // codes can come from a backup file: own names only
   return p ? `${p.split('/').join(' ↔ ')} (${what})` : what;
 }
