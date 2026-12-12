@@ -1,0 +1,129 @@
+/* app.css. Layout = an app shell: the body is exactly the screen and never scrolls; #view scrolls inside it and the
+   tab bar sits below #view in normal layout, not position: fixed. iOS 26 can draw fixed bars mid-screen after a long
+   scroll or the keyboard (WebKit 297779, 300523); a bar in normal layout has nothing to move. */
+:root {
+  color-scheme: dark light;
+  --bg: #0b0b0b;
+  --surface: #191919;
+  --surface-2: #222;
+  --line: #2c2c2c;
+  --text: #efefef;
+  --text-2: #9c9c9c;
+  --accent: #338ced;
+  --accent-fill: #1b64be; /* behind white text: 5.9:1 */
+  --danger: #eb6263;
+  --bar: #111;
+  --tab-h: 58px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 16px;
+}
+@media (prefers-color-scheme: light) {
+  :root { --bg: #f4f4f2; --surface: #fff; --surface-2: #ececea; --line: #dcdcd8; --text: #161616; --text-2: #5c5c5c; --accent: #1b64be; --danger: #b3261e; --bar: #fafaf8; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
+body { display: flex; flex-direction: column; overflow: hidden; position: relative; -webkit-text-size-adjust: 100%; }
+@supports (height: 100dvh) { body { height: 100dvh; } }
+
+#view {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; outline: none;
+  padding: calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 24px calc(16px + env(safe-area-inset-left));
+}
+#view > * { max-width: 640px; margin-left: auto; margin-right: auto; }
+
+#tabs {
+  flex: none; display: flex; height: calc(var(--tab-h) + env(safe-area-inset-bottom)); padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: var(--bar); border-top: 1px solid var(--line);
+}
+#tabs a { flex: 1; display: flex; flex-direction: column; gap: 3px; align-items: center; justify-content: center; color: var(--text-2); text-decoration: none; font-size: 0.74rem; }
+#tabs .ic { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+#tabs a[aria-current=page] { color: var(--text); font-weight: 600; }
+
+/* inside the shell (absolute, not fixed), just above the tab bar */
+#toast { position: absolute; left: 16px; right: 16px; bottom: calc(var(--tab-h) + 16px + env(safe-area-inset-bottom)); max-width: 600px; margin: 0 auto; background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; z-index: 20; }
+#toast[hidden] { display: none; }
+
+h1 { font-size: 1.5rem; margin: 8px 0 16px; font-weight: 650; }
+h2 { font-size: 1.05rem; margin: 0 0 8px; font-weight: 600; }
+p { line-height: 1.45; }
+a { color: var(--accent); }
+.muted { color: var(--text-2); font-size: 0.9rem; }
+.hint { color: var(--text-2); font-size: 0.85rem; }
+.top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin: 0 0 8px; }
+.top h1 { margin: 0; }
+.top span { color: var(--text-2); font-size: 0.85rem; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 12px; margin: 12px auto; }
+.card > :first-child { margin-top: 0; }
+.card > :last-child { margin-bottom: 0; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.grow { flex: 1; min-width: 0; }
+
+button, .btn, input[type=text] { font: inherit; color: var(--text); background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+button, .btn { cursor: pointer; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: #fff; font-weight: 600; }
+button.small { padding: 4px 12px; font-size: 0.9rem; }
+button.wide { width: 100%; }
+input[type=text] { min-height: 44px; font-size: 16px; } /* 16px or more: iOS won't zoom the page on focus */
+.add input { flex: 1; min-width: 0; }
+.check { display: flex; gap: 10px; align-items: center; min-height: 44px; }
+.check input { width: 22px; height: 22px; flex: none; }
+/* a file picker that looks like the other buttons: the real input sits inside the label, hidden from sight only */
+.btn.file { position: relative; overflow: hidden; }
+.btn.file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#view:focus-visible { outline: none; }
+
+.list { list-style: none; padding: 0; margin: 12px 0 0; }
+.list li { display: flex; gap: 8px; align-items: center; border-top: 1px solid var(--line); padding: 8px 0; }
+.list p { margin: 0; overflow-wrap: anywhere; }
+.list small { color: var(--text-2); }
+
+/* ---------- chinhta ---------- */
+:root { --ok: #4cc27a; --bad: #f07474; }
+@media (prefers-color-scheme: light) { :root { --ok: #17733d; --bad: #b3261e; } }
+a.btn { color: var(--text); text-decoration: none; }
+a.btn.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: #fff; font-weight: 600; }
+button.danger { color: var(--danger); }
+input[type=search], select, textarea { font: inherit; font-size: 16px; color: var(--text); background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+input[type=search] { width: 100%; min-height: 44px; display: block; }
+select { min-height: 44px; }
+textarea { width: 100%; resize: vertical; }
+.check.between { justify-content: space-between; }
+
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; text-align: center; }
+.stat b { display: block; font-size: 1.6rem; font-weight: 650; }
+.stat span { color: var(--text-2); font-size: 0.8rem; }
+.slips { list-style: none; padding: 0; margin: 0; }
+.slips li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+.slips li:first-child { border-top: 0; }
+
+.review .kind { color: var(--text-2); font-size: 0.85rem; margin: 0 0 4px; text-transform: uppercase; letter-spacing: 0.04em; }
+.review .prompt { margin-bottom: 12px; }
+.review .prompt .row { min-height: 34px; }
+.en { font-size: 1.35rem; font-weight: 600; margin: 4px 0 8px; overflow-wrap: anywhere; }
+.vi { font-size: 1.6rem; font-weight: 650; margin: 4px 0 8px; overflow-wrap: anywhere; }
+#answer { width: 100%; font-size: 1.3rem; min-height: 52px; }
+#answer[hidden] { display: none; }
+.feedback { margin: 10px 0; }
+.feedback:empty { display: none; }
+.feedback p { margin: 4px 0; }
+.ok { color: var(--ok); font-weight: 650; }
+.bad { color: var(--bad); font-weight: 650; }
+.s-ok { color: var(--ok); }
+.s-bad { color: var(--bad); text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+.typed { color: var(--text); text-decoration: line-through; text-decoration-color: var(--bad); }
+.mistakes { margin: 6px 0; padding-left: 20px; }
+.mistakes li { margin: 3px 0; }
+.answers { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin-top: 12px; }
+.answers button { flex-direction: column; gap: 1px; padding: 8px 6px; }
+.answers small { font-size: 0.75rem; opacity: 0.8; font-weight: 400; }
+
+.cards .cardlink { display: block; color: var(--text); text-decoration: none; }
+.cards .w { font-weight: 600; }
+.pill { font-size: 0.75rem; color: var(--text-2); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
+.form .field { display: block; margin: 0 0 12px; }
+.form .field span { display: block; color: var(--text-2); font-size: 0.85rem; margin-bottom: 4px; }
+.form .field input { width: 100%; }
+ul.plain { list-style: none; padding: 0; margin: 0; }
+ul.plain li { padding: 4px 0; }

@@ -1,0 +1,117 @@
+// srs.js: when each card comes back. Wraps the FSRS scheduler (vendor/ts-fsrs.js, MIT) and builds a practice session:
+// cards due now before today's new cards. Pure functions: no storage, no page; app.js saves what these return.
+
+import { fsrs, generatorParameters, createEmptyCard } from '../vendor/ts-fsrs.js';
+import { KINDS } from './io.js';
+
+export const AGAIN = 1, HARD = 2, GOOD = 3, EASY = 4;
+const MIN = 60000, HOUR = 3600000, DAY = 86400000;
+export const ROLLOVER_HOUR = 3; // a new day starts at 3 am, so a late evening still counts as the same day
+const SOON = 20 * MIN; // an item due again within this stays in the session (a learning step)
+
+// retention 0.9: aim to still know 9 in 10 cards when they come back. Fuzz spreads out cards learned together.
+const scheduler = fsrs(generatorParameters({ request_retention: 0.9, maximum_interval: 3650, enable_fuzz: true }));
+
+function toCard(s) {
+  return {
+    due: new Date(s.due), stability: s.stability, difficulty: s.difficulty, elapsed_days: s.elapsed_days,
+    scheduled_days: s.scheduled_days, learning_steps: s.learning_steps, reps: s.reps, lapses: s.lapses, state: s.state,
+    last_review: s.last_review === null ? undefined : new Date(s.last_review),
+  };
+}
+
+function toStored(c, cardId, kind, introduced) {
+  return {
+    id: `${cardId}:${kind}`, card: cardId, kind, due: +c.due, stability: c.stability, difficulty: c.difficulty,
+    elapsed_days: c.elapsed_days || 0, scheduled_days: c.scheduled_days || 0, learning_steps: c.learning_steps || 0,
+    reps: c.reps, lapses: c.lapses, state: c.state, last_review: c.last_review ? +c.last_review : null, introduced,
+  };
+}
+
+/** The state of an item never practised (not saved until it is answered once). */
+export function freshState(cardId, kind, now) { return toStored(createEmptyCard(new Date(now)), cardId, kind, now); }
+
+/** Answer an item: 1 again · 2 hard · 3 good · 4 easy. Returns the new state to save. */
+export function rate(stored, rating, now) {
+  const { card } = scheduler.next(toCard(stored), new Date(now), rating);
+  return toStored(card, stored.card, stored.kind, stored.introduced);
+}
+
+/** How long until the item comes back for each answer: { 1: ms, 2: ms, 3: ms, 4: ms }. */
+export function preview(stored, now) {
+  const r = scheduler.repeat(toCard(stored), new Date(now));
+  return { 1: +r[1].card.due - now, 2: +r[2].card.due - now, 3: +r[3].card.due - now, 4: +r[4].card.due - now };
+}
+
+/** 90000 → '2 min', 3 days → '3 days'. */
+export function spanWords(ms) {
+  const m = Math.max(1, Math.round(ms / MIN));
+  if (m < 60) return `${m} min`;
+  const hours = Math.round(ms / HOUR);
+  if (hours < 24) return `${hours} h`;
+  const d = Math.round(ms / DAY);
+  if (d < 31) return `${d} day${d === 1 ? '' : 's'}`;
+  if (d < 365) return `${Math.round(d / 30.4)} mo`;
+  return `${Math.round((d / 365) * 10) / 10} yr`;
+}
+
+/** When "today" started (3 am local time). */
+export function dayStart(now) {
+  const d = new Date(now - ROLLOVER_HOUR * HOUR);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime() + ROLLOVER_HOUR * HOUR;
+}
+
+const byOrder = (a, b) => a.order - b.order || a.added - b.added || (a.id < b.id ? -1 : 1);
+
+/**
+ * The practice session for now: { items: [{ key, card, kind, state (null = new) }], due, fresh, newCards, doneToday }.
+ * Writing items (due ones oldest first, then new), then meaning items the same way. New cards are limited to
+ * settings.newPerDay a day, counting cards first practised today.
+ */
+export function buildSession({ cards, states, log = [], settings, now }) {
+  const kinds = KINDS.filter((k) => settings[k]);
+  const cardById = new Map(cards.map((c) => [c.id, c]));
+  const stateById = new Map(states.map((s) => [s.id, s]));
+  const start = dayStart(now);
+  const due = states.filter((s) => kinds.includes(s.kind) && cardById.has(s.card) && s.due <= now).sort((a, b) => a.due - b.due);
+  const introducedToday = new Set(states.filter((s) => s.introduced >= start).map((s) => s.card));
+  const slots = Math.max(0, settings.newPerDay - introducedToday.size);
+  const started = new Set(states.map((s) => s.card));
+  // cards never practised, then cards with a kind not yet started (a kind switched on later)
+  const pending = cards.filter((c) => kinds.some((k) => !stateById.has(`${c.id}:${k}`))).sort((a, b) => (started.has(a.id) - started.has(b.id)) || byOrder(a, b));
+  const newCards = [];
+  for (const c of pending) {
+    if (introducedToday.has(c.id)) newCards.push(c); // already counted today
+    else if (newCards.filter((n) => !introducedToday.has(n.id)).length < slots) newCards.push(c);
+  }
+  const fresh = (kind) => newCards.filter((c) => kinds.includes(kind) && !stateById.has(`${c.id}:${kind}`))
+    .map((c) => ({ key: `${c.id}:${kind}`, card: c, kind, state: null }));
+  const dueOf = (kind) => due.filter((s) => s.kind === kind).map((s) => ({ key: s.id, card: cardById.get(s.card), kind, state: s }));
+  // all writing first, then all meaning, so a phone's keyboard stays up through the typing part
+  const items = [...dueOf('spell'), ...fresh('spell'), ...dueOf('mean'), ...fresh('mean')];
+  return { items, due: due.length, fresh: items.length - due.length, newCards: newCards.length, doneToday: log.filter((l) => l.at >= start).length };
+}
+
+/** After an answer: put the item back in the session if it is due again soon (a learning step), a few items later. */
+export function requeue(items, item, newState, now) {
+  if (newState.due - now > SOON) return items;
+  const at = Math.min(items.length, 3);
+  return [...items.slice(0, at), { ...item, state: newState }, ...items.slice(at)];
+}
+
+/** The next time anything is due, or null. */
+export function nextDue(states, settings) {
+  const kinds = KINDS.filter((k) => settings[k]);
+  let next = null;
+  for (const s of states) if (kinds.includes(s.kind) && (next === null || s.due < next)) next = s.due;
+  return next;
+}
+
+/** The slips named in the last `days` days, most frequent first: [{ code, n }]. */
+export function slips(log, now, days = 7) {
+  const since = now - days * DAY;
+  const counts = new Map();
+  for (const l of log) if (l.at >= since) for (const c of l.mistakes) counts.set(c, (counts.get(c) || 0) + 1);
+  return [...counts].map(([code, n]) => ({ code, n })).sort((a, b) => b.n - a.n || (a.code < b.code ? -1 : 1));
+}

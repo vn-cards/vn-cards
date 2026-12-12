@@ -1,0 +1,124 @@
+// io.js: backup files, and the checks every stored record passes. A backup holds every store in js/db.js; restoring
+// checks every record first. Anything read from a file is untrusted: each record is rebuilt field by field from
+// what's allowed, never copied.
+
+import { APP, VERSION } from './config.js';
+
+export const BACKUP_KIND = APP + '-backup';
+const MAX_RECORDS = 200000;
+export const MAX_TEXT = 2000;
+export const MAX_WORD = 200; // the Vietnamese side of a card
+export const MAX_MEANING = 500;
+const MAX_MS = 8.64e15; // the largest date JavaScript can hold
+const ID = /^[A-Za-z0-9_-]{1,64}$/;
+export const KINDS = ['spell', 'mean']; // spell: see the meaning, type the Vietnamese · mean: see the Vietnamese, recall the meaning
+const STATE_ID = /^([A-Za-z0-9_-]{1,64}):(spell|mean)$/;
+
+export const SETTING_DEFAULTS = { newPerDay: 10, spell: true, mean: true, sayPrompt: true, sayAnswer: true };
+const SETTING_RANGE = { newPerDay: [0, 100] };
+
+/** Keep only known settings, each with the default's type, numbers inside their range. */
+export function sanitizeSettings(raw, defaults = SETTING_DEFAULTS) {
+  const out = { ...defaults };
+  if (!raw || typeof raw !== 'object') return out;
+  for (const k of Object.keys(defaults)) {
+    if (!Object.hasOwn(raw, k) || typeof raw[k] !== typeof defaults[k]) continue;
+    if (typeof raw[k] === 'number') {
+      if (!Number.isFinite(raw[k])) continue;
+      const [lo, hi] = SETTING_RANGE[k] || [-Infinity, Infinity];
+      out[k] = Math.min(hi, Math.max(lo, Math.round(raw[k])));
+    } else out[k] = raw[k];
+  }
+  if (!out.spell && !out.mean) out.spell = true; // at least one way to practise
+  return out;
+}
+
+/** kv keys a backup may restore, each with its own check. Keys that describe this device (lastBackup) stay out. */
+const KV_RESTORE = { settings: sanitizeSettings };
+
+function sanitizeKv(pair) {
+  if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || !Object.hasOwn(KV_RESTORE, pair[0])) return null;
+  return [pair[0], KV_RESTORE[pair[0]](pair[1])];
+}
+
+const isTime = (v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= MAX_MS;
+const isNum = (v, lo, hi) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
+const isInt = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+const text = (v, max) => (typeof v === 'string' ? v.normalize('NFC').trim().slice(0, max) : '');
+
+/** Tags: short words, no duplicates, at most 20. */
+export function cleanTags(v) {
+  const list = Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[,;]/) : [];
+  const out = [];
+  for (const t of list) {
+    const s = text(t, 40).replace(/\s+/g, ' ');
+    if (s && !out.includes(s)) out.push(s);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+/** A card: one word or phrase. vi = the Vietnamese spelling (alternatives split by "/"), en = its meaning. */
+export function sanitizeCard(r) {
+  if (!r || typeof r !== 'object' || typeof r.id !== 'string' || !ID.test(r.id)) return null;
+  const vi = text(r.vi, MAX_WORD);
+  if (!vi || !isTime(r.added)) return null;
+  return {
+    id: r.id, vi, en: text(r.en, MAX_MEANING), note: text(r.note, MAX_TEXT), tags: cleanTags(r.tags),
+    added: r.added, order: isNum(r.order, -1e9, 1e9) ? r.order : 0, source: text(r.source, 40),
+  };
+}
+
+/** A card's review state for one kind of practice (FSRS fields; dates as milliseconds). id = '<card id>:<kind>'. */
+export function sanitizeState(r) {
+  if (!r || typeof r !== 'object' || typeof r.id !== 'string') return null;
+  const m = STATE_ID.exec(r.id);
+  if (!m || r.card !== m[1] || r.kind !== m[2]) return null;
+  if (!isTime(r.due) || !isTime(r.introduced) || !isInt(r.state, 0, 3) || !isInt(r.reps, 0, 1e6) || !isInt(r.lapses, 0, 1e6)) return null;
+  if (!isNum(r.stability, 0, 1e6) || !isNum(r.difficulty, 0, 20) || !isNum(r.elapsed_days, 0, 1e6) || !isNum(r.scheduled_days, 0, 1e6)) return null;
+  if (!isInt(r.learning_steps, 0, 100) || !(r.last_review === null || isTime(r.last_review))) return null;
+  return {
+    id: r.id, card: r.card, kind: r.kind, due: r.due, stability: r.stability, difficulty: r.difficulty,
+    elapsed_days: r.elapsed_days, scheduled_days: r.scheduled_days, learning_steps: r.learning_steps,
+    reps: r.reps, lapses: r.lapses, state: r.state, last_review: r.last_review, introduced: r.introduced,
+  };
+}
+
+/** One answer: which item, when, the rating (1 again · 2 hard · 3 good · 4 easy), the slips named, what was typed. */
+export function sanitizeLog(r) {
+  if (!r || typeof r !== 'object' || typeof r.id !== 'string' || !ID.test(r.id)) return null;
+  if (typeof r.key !== 'string' || !STATE_ID.test(r.key) || !isTime(r.at) || !isInt(r.rating, 1, 4)) return null;
+  const mistakes = Array.isArray(r.mistakes) ? r.mistakes.filter((c) => typeof c === 'string' && c.length <= 40).slice(0, 10) : [];
+  return { id: r.id, key: r.key, at: r.at, rating: r.rating, mistakes, answer: text(r.answer, 200) };
+}
+
+/** One check per store in js/db.js STORES (a test makes sure none is missing). */
+export const SANITIZE = { kv: sanitizeKv, cards: sanitizeCard, states: sanitizeState, log: sanitizeLog };
+
+/** dump: db.dump()'s { store: [records] }. */
+export function makeBackup(dump, now = Date.now()) {
+  return JSON.stringify({ kind: BACKUP_KIND, format: 1, appVersion: VERSION, exportedAt: new Date(now).toISOString(), stores: dump });
+}
+
+/** Check a backup file. Returns { stores, count, skipped }, ready for db.load; throws on anything that isn't one. */
+export function readBackup(text) {
+  let o;
+  try { o = JSON.parse(text); } catch { throw new Error(`Not a ${APP} backup (not valid JSON).`); }
+  if (!o || o.kind !== BACKUP_KIND || !o.stores || typeof o.stores !== 'object') throw new Error(`Not a ${APP} backup.`);
+  const stores = {};
+  let count = 0, skipped = 0;
+  for (const [name, check] of Object.entries(SANITIZE)) {
+    const list = Array.isArray(o.stores[name]) ? o.stores[name] : [];
+    const clean = list.slice(0, MAX_RECORDS).map(check).filter(Boolean);
+    stores[name] = clean;
+    count += clean.length;
+    skipped += list.length - clean.length;
+  }
+  return { stores, count, skipped };
+}
+
+/** A new record id: time plus randomness, so two devices never pick the same one. */
+export function newId(now = Date.now()) {
+  const r = crypto.getRandomValues(new Uint8Array(6));
+  return now.toString(36) + '-' + Array.from(r, (b) => b.toString(16).padStart(2, '0')).join('');
+}

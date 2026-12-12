@@ -1,0 +1,244 @@
+// tests.js: the in-browser tests. Open tests/ on the local server, and on the live site after every release.
+// Results also go to window.__results, for scripted checks. Every module in js/ except app.js must be imported here
+// (tools/check_release.py checks), so a new module can't go untested. All data here is made up.
+
+import { APP, VERSION } from '../js/config.js';
+import { h } from '../js/ui.js';
+import { makeDb, STORES } from '../js/db.js';
+import { makeBackup, readBackup, SANITIZE, BACKUP_KIND, sanitizeSettings, sanitizeCard, sanitizeState, sanitizeLog, cleanTags } from '../js/io.js';
+import { check, analyze, syllables, plain, variants, sameSpelling, codeLabel } from '../js/viet.js';
+import { AGAIN, HARD, GOOD, EASY, freshState, rate, preview, spanWords, dayStart, buildSession, requeue, slips, nextDue } from '../js/srs.js';
+import { parseCsv, cardsFromCsv, planImport, toCsv } from '../js/csv.js';
+import { SAMPLE } from '../js/sample.js';
+import { pickVoice } from '../js/speak.js';
+
+const out = document.getElementById('out');
+const results = { pass: 0, fail: 0, failures: [], done: false };
+window.__results = results;
+const log = (s) => { out.textContent += s + '\n'; };
+
+function test(name, fn) {
+  return Promise.resolve().then(fn).then(() => { results.pass++; log('PASS ' + name); })
+    .catch((e) => { results.fail++; results.failures.push(name + ': ' + ((e && e.message) || e)); log('FAIL ' + name + ' :: ' + ((e && e.message) || e)); });
+}
+function ok(c, msg) { if (!c) throw new Error(msg || 'assertion failed'); }
+function throws(fn, msg) { let threw = false; try { fn(); } catch { threw = true; } ok(threw, msg || 'expected an error'); }
+const MIN = 60000, DAY = 86400000;
+const T0 = new Date(2026, 0, 10, 9, 0).getTime(); // a made-up morning
+
+/** The codes check() names, for compact asserts. */
+const codes = (expected, typed) => check(expected, typed).mistakes.map((m) => m.code).join(' ');
+
+async function run() {
+  await test('h() keeps text as text and never writes an on* attribute', () => {
+    const e = h('p', { text: '<img src=x onerror=alert(1)>', onclick: 'alert(1)', title: 'a"b', hidden: false }, '<b>x</b>', null, ['!']);
+    ok(e.children.length === 0, 'no elements made from text');
+    ok(e.textContent === '<img src=x onerror=alert(1)><b>x</b>!', 'text kept as typed');
+    ok(!e.hasAttribute('onclick'), 'a string on* attribute is ignored');
+    ok(e.getAttribute('title') === 'a"b' && !e.hasAttribute('hidden'), 'attributes');
+    let clicked = 0;
+    h('button', { onclick: () => clicked++ }).click();
+    ok(clicked === 1, 'a function on* becomes a listener');
+  });
+
+  await test('viet: syllables are split into first letters, vowel, ending and tone', () => {
+    const a = analyze('nghiêng');
+    ok(a.initial === 'ngh' && a.vowel === 'iê' && a.final === 'ng' && a.tone === 'ngang' && a.ok, JSON.stringify(a));
+    const b = analyze('quốc');
+    ok(b.initial === 'qu' && b.vowel === 'ô' && b.final === 'c' && b.tone === 'sắc', JSON.stringify(b));
+    const c = analyze('gìn');
+    ok(c.initial === 'g' && c.vowel === 'i' && c.final === 'n' && c.tone === 'huyền', JSON.stringify(c));
+    const d = analyze('giữ');
+    ok(d.initial === 'gi' && d.vowel === 'ư' && d.tone === 'ngã', JSON.stringify(d));
+    ok(analyze('đường').skeleton === 'duong' && analyze('đường').base === 'đương', 'skeleton and base');
+    ok(!analyze('a1').ok && !analyze('o\u0300\u0301').ok, 'not a syllable: digits, two tone marks');
+    ok(syllables(' Đà-Lạt, ok! ').join('|') === 'đà|lạt|ok', 'split on spaces and hyphens, punctuation dropped');
+    ok(plain('Thể dục ĐẸP') === 'the duc dep', 'plain letters for search');
+    ok(variants('bố / ba (South); cha').join('|') === 'bố|ba|cha', 'alternatives; brackets are notes');
+  });
+
+  await test('viet: the same word however it was typed', () => {
+    ok(check('nghĩ', 'nghĩ').ok, 'exact');
+    ok(check('Xin chào!', 'xin chào').ok, 'case and punctuation');
+    ok(check('tiếng', 'tiếng'.normalize('NFD')).ok, 'decomposed input (NFD)');
+    ok(check('hòa', 'hoà').ok && check('thủy', 'thuỷ').ok && check('khỏe', 'khoẻ').ok, 'old and new tone placement');
+    const k = check('kỹ sư', 'kĩ sư');
+    ok(k.ok && k.also === 'kỹ sư', 'i / y: right, and the card spelling shown');
+    ok(check('quý', 'quí').ok && check('lý', 'lí').ok, 'i / y after a consonant');
+    ok(!check('ý', 'í').ok, 'a lone y stays y');
+    ok(check('bố / ba', 'ba').ok && check('cảm ơn / cám ơn', 'cám ơn').ok, 'any listed alternative');
+    ok(sameSpelling('Bệnh viện', 'bệnh  viện') && !sameSpelling('bệnh viện', 'bệnh'), 'sameSpelling');
+  });
+
+  await test('viet: each slip is named the way a speaker would say it', () => {
+    ok(codes('nghĩ', 'nghỉ') === 'tone:hỏi/ngã', codes('nghĩ', 'nghỉ'));
+    ok(codes('sẵn sàng', 'sẳn sàng') === 'tone:hỏi/ngã', 'sẵn');
+    ok(codes('bệnh viện', 'bệnh viên') === 'tone:missing', codes('bệnh viện', 'bệnh viên'));
+    ok(codes('ba', 'bà') === 'tone:extra', 'extra tone');
+    ok(codes('dạy', 'dậy') === 'mark:a/â', codes('dạy', 'dậy'));
+    ok(codes('thư viện', 'thu viện') === 'mark:u/ư', 'u / ư');
+    ok(codes('đường', 'dường') === 'mark:d/đ', 'd / đ');
+    ok(codes('gì', 'dì') === 'initial:d/gi', codes('gì', 'dì'));
+    ok(codes('giúp đỡ', 'dúp đỡ') === 'initial:d/gi', codes('giúp đỡ', 'dúp đỡ'));
+    ok(codes('chính phủ', 'trính phủ') === 'initial:ch/tr', 'ch / tr');
+    ok(codes('cuộc sống', 'cuộc xống') === 'initial:s/x', 's / x');
+    ok(codes('ngân hàng', 'ngân hàn') === 'final:n/ng', codes('ngân hàng', 'ngân hàn'));
+    ok(codes('xin lỗi', 'xin') === 'syllables', 'syllable count');
+    ok(codes('bệnh viện', 'benh vien') === 'nomarks', 'no marks at all');
+    ok(codes('nghỉ', 'nghì') === 'tone:huyền/hỏi', codes('nghỉ', 'nghì'));
+    const r = check('ngân hàng', 'ngân hàn');
+    ok(r.perSyllable.map((s) => s.ok).join() === 'true,false' && r.target === 'ngân hàng', 'per-syllable result');
+    ok(!check('', 'a').ok && !check('a', '').ok && !check('a', '   ').ok, 'empty never counts as right');
+    ok(codeLabel('tone:hỏi/ngã') === 'hỏi ↔ ngã (tone)' && codeLabel('initial:d/gi') === 'd ↔ gi (first letters)' && codeLabel('nomarks') === 'typed without marks', 'labels');
+  });
+
+  await test('srs: FSRS schedules, previews and keeps a state the backup check accepts', () => {
+    const s0 = freshState('c1', 'spell', T0);
+    ok(s0.state === 0 && s0.due === T0 && s0.reps === 0 && s0.introduced === T0 && s0.id === 'c1:spell', JSON.stringify(s0));
+    ok(sanitizeState(s0) !== null, 'a fresh state passes the backup check');
+    const s1 = rate(s0, GOOD, T0);
+    ok(s1.state === 1 && s1.due > T0 && s1.due - T0 <= 20 * MIN && s1.introduced === T0, 'new + good: a short learning step ' + JSON.stringify(s1));
+    const s2 = rate(s1, GOOD, s1.due);
+    ok(s2.state === 2 && s2.due - s1.due >= DAY, 'second good: graduates to days ' + JSON.stringify(s2));
+    const s3 = rate(s2, GOOD, s2.due);
+    ok(s3.due - s2.due > s2.due - s1.due, 'intervals grow');
+    const s4 = rate(s3, AGAIN, s3.due);
+    ok(s4.lapses === 1 && s4.due - s3.due <= 20 * MIN, 'a miss comes back soon, counted as a lapse');
+    for (const s of [s1, s2, s3, s4]) ok(JSON.stringify(sanitizeState(s)) === JSON.stringify(s), 'state survives the backup check unchanged');
+    const p = preview(s3, s3.due);
+    ok(p[AGAIN] <= p[HARD] && p[HARD] <= p[GOOD] && p[GOOD] <= p[EASY] && p[AGAIN] > 0, 'previews ordered ' + JSON.stringify(p));
+    ok(spanWords(90000) === '2 min' && spanWords(3 * DAY) === '3 days' && spanWords(DAY) === '1 day' && spanWords(5 * 3600000) === '5 h', 'span words');
+  });
+
+  await test('srs: a session is due cards first, then today’s new cards, within the daily limit', () => {
+    const cards = Array.from({ length: 15 }, (_, i) => ({ id: 'c' + i, vi: 'từ ' + i, en: 'word ' + i, note: '', tags: [], added: T0 - DAY, order: i, source: 'test' }));
+    const settings = sanitizeSettings({ newPerDay: 10 });
+    let s = buildSession({ cards, states: [], settings, now: T0 });
+    ok(s.newCards === 10 && s.due === 0 && s.items.length === 20, `10 new cards, both kinds: ${s.newCards} / ${s.items.length}`);
+    ok(s.items[0].kind === 'spell' && s.items[0].card.id === 'c0' && s.items[10].kind === 'mean', 'writing first, in card order, then meaning');
+    // 4 cards started today (writing only), 1 older card due now
+    const today = cards.slice(0, 4).map((c) => ({ ...rate(freshState(c.id, 'spell', T0), GOOD, T0), due: T0 + 9 * MIN }));
+    const old = { ...rate(freshState('c14', 'spell', T0 - 5 * DAY), EASY, T0 - 5 * DAY), due: T0 - MIN };
+    s = buildSession({ cards, states: [...today, old], settings, now: T0 });
+    ok(s.due === 1 && s.items[0].key === 'c14:spell', 'the due card comes first');
+    const kinds = s.items.map((i) => i.kind).join(' ');
+    ok(!/mean.*spell/.test(kinds), 'all writing items before any meaning item: ' + kinds);
+    ok(s.newCards === 10, 'cards started today count toward the 10: ' + s.newCards);
+    ok(!s.items.some((i) => i.key === 'c0:spell') && s.items.some((i) => i.key === 'c0:mean'), 'a started card still brings its other kind');
+    s = buildSession({ cards, states: [], settings: sanitizeSettings({ newPerDay: 3, mean: false }), now: T0 });
+    ok(s.items.length === 3 && s.items.every((i) => i.kind === 'spell'), 'limit and kinds follow the settings');
+    const items = [1, 2, 3, 4, 5].map((n) => ({ key: 'k' + n }));
+    const back = requeue(items, { key: 'x' }, { due: T0 + MIN }, T0);
+    ok(back.length === 6 && back[3].key === 'x', 'due again soon: back in the session a few cards later');
+    ok(requeue(items, { key: 'x' }, { due: T0 + DAY }, T0).length === 5, 'due another day: not back today');
+    ok(nextDue([{ kind: 'spell', due: 5 }, { kind: 'mean', due: 3 }], settings) === 3, 'next due');
+    const sl = slips([{ at: T0, mistakes: ['tone:hỏi/ngã', 'mark:a/â'] }, { at: T0, mistakes: ['tone:hỏi/ngã'] }, { at: T0 - 30 * DAY, mistakes: ['nomarks'] }], T0);
+    ok(sl.length === 2 && sl[0].code === 'tone:hỏi/ngã' && sl[0].n === 2, 'slips: last 7 days, most frequent first');
+    const night = new Date(2026, 0, 10, 2, 0).getTime();
+    ok(dayStart(night) === new Date(2026, 0, 9, 3, 0).getTime() && dayStart(T0) === new Date(2026, 0, 10, 3, 0).getTime(), 'a day starts at 3 am');
+  });
+
+  await test('csv: reads quoted, tab and semicolon files, finds the columns, round-trips', () => {
+    const rows = parseCsv('\uFEFFvi,en\r\n"a, b","say ""hi"""\r\n\r\nc,"two\nlines"\n');
+    ok(rows.length === 3 && rows[1][0] === 'a, b' && rows[1][1] === 'say "hi"' && rows[2][1] === 'two\nlines', JSON.stringify(rows));
+    ok(parseCsv('vi\ten\nxin chào\thello').length === 2 && parseCsv('vi\ten\nxin chào\thello')[1][1] === 'hello', 'tabs');
+    ok(parseCsv('vi;en\nbạn;friend')[1][1] === 'friend', 'semicolons');
+    const a = cardsFromCsv('Section,Vietnamese,English,Notes\nFood,phở,noodle soup,"Hà Nội"\nFood,,empty,\n');
+    ok(a.header && a.cards.length === 1 && a.skipped === 1, JSON.stringify(a));
+    ok(a.cards[0].vi === 'phở' && a.cards[0].en === 'noodle soup' && a.cards[0].note === 'Hà Nội' && a.cards[0].tags.join() === 'Food', 'columns by name');
+    const b = cardsFromCsv('xin chào,hello\ncảm ơn,thank you');
+    ok(!b.header && b.cards.length === 2 && b.cards[0].vi === 'xin chào', 'no header: columns in order');
+    const plan = planImport([{ vi: 'Phở' }], [{ vi: 'phở' }, { vi: 'bún' }, { vi: 'bún ' }]);
+    ok(plan.add.length === 1 && plan.dupes === 2, 'duplicates skipped (case, spaces)');
+    const cards = [{ vi: 'bánh mì', en: 'bread, sandwich', note: 'say "mì"', tags: ['food', 'street'] }];
+    const back = cardsFromCsv(toCsv(cards)).cards[0];
+    ok(back.vi === 'bánh mì' && back.en === 'bread, sandwich' && back.note === 'say "mì"' && back.tags.join() === 'food,street', 'export → import ' + JSON.stringify(back));
+  });
+
+  await test('records: settings, cards, states and log entries are checked field by field', () => {
+    const s = sanitizeSettings({ newPerDay: 500, spell: false, mean: false, sayPrompt: 'yes', extra: 1 });
+    ok(s.newPerDay === 100 && s.spell === true && s.sayPrompt === true && !('extra' in s), 'clamped, one kind kept on, wrong types dropped ' + JSON.stringify(s));
+    ok(sanitizeSettings({ newPerDay: 7.6 }).newPerDay === 8 && sanitizeSettings({ newPerDay: NaN }).newPerDay === 10, 'whole numbers');
+    const c = sanitizeCard({ id: 'a1', vi: '  Xin chào ', en: 'hi', tags: 'x, y; x', added: 1, order: 2, extra: 'no' });
+    ok(c && c.vi === 'Xin chào' && c.tags.join() === 'x,y' && !('extra' in c) && c.note === '', JSON.stringify(c));
+    ok(!sanitizeCard({ id: 'a1', vi: '', added: 1 }) && !sanitizeCard({ id: '<x>', vi: 'a', added: 1 }) && !sanitizeCard({ id: 'a', vi: 'a', added: 'today' }), 'bad cards refused');
+    ok(cleanTags(Array.from({ length: 30 }, (_, i) => 't' + i)).length === 20, 'at most 20 tags');
+    const st = freshState('a1', 'mean', 5);
+    ok(!sanitizeState({ ...st, id: 'a1:other' }) && !sanitizeState({ ...st, card: 'b' }) && !sanitizeState({ ...st, state: 9 }) && !sanitizeState({ ...st, due: 'soon' }), 'bad states refused');
+    const l = sanitizeLog({ id: 'l1', key: 'a1:spell', at: 5, rating: 1, mistakes: ['tone:hỏi/ngã', 5, 'x'.repeat(50)], answer: 'nghỉ', more: 1 });
+    ok(l && l.mistakes.join() === 'tone:hỏi/ngã' && !('more' in l), JSON.stringify(l));
+    ok(!sanitizeLog({ id: 'l1', key: 'a1:spell', at: 5, rating: 7 }) && !sanitizeLog({ id: 'l1', key: 'a1', at: 5, rating: 1 }), 'bad log entries refused');
+  });
+
+  await test('sample words: every card is valid and checks as right against itself', () => {
+    ok(SAMPLE.length === 30, 'thirty words');
+    for (const [vi, en] of SAMPLE) {
+      ok(sanitizeCard({ id: 's', vi, en, added: 1 }), 'valid card: ' + vi);
+      for (const v of variants(vi)) {
+        ok(syllables(v).every((s) => analyze(s).ok), 'every syllable reads: ' + v);
+        ok(check(vi, v).ok, 'right against itself: ' + v);
+      }
+    }
+  });
+
+  await test('voice: only a Vietnamese voice on this device is used, never an online one', () => {
+    const online = { name: 'Online', lang: 'vi-VN', localService: false };
+    const local = { name: 'Local', lang: 'vi-VN', localService: true };
+    ok(pickVoice([online, { name: 'E', lang: 'en-US', localService: true }]) === null, 'no on-device Vietnamese voice → none');
+    ok(pickVoice([online, local]) === local, 'the on-device one');
+    ok(pickVoice([{ name: 'X', lang: 'vi', localService: true }]).name === 'X' && pickVoice(null) === null, 'plain "vi" works; nothing given → none');
+  });
+
+  await test('backup: every store round-trips through throwaway databases; device-only keys and junk stay out', async () => {
+    ok(Object.keys(SANITIZE).sort().join() === Object.keys(STORES).sort().join(), 'each store in db.js needs a check in io.js SANITIZE, so backups hold it');
+    const a = makeDb(APP + '-test-a'), b = makeDb(APP + '-test-b');
+    try {
+      await a.destroy(); await b.destroy(); // start clean if an earlier run stopped half-way
+      const card = sanitizeCard({ id: 't1', vi: 'bánh mì', en: 'bread', tags: ['food'], added: T0, order: 1 });
+      const state = rate(freshState('t1', 'spell', T0), GOOD, T0);
+      await a.batch([{ store: 'cards', put: card }, { store: 'states', put: state }, { store: 'log', put: { id: 'l1', key: 't1:spell', at: T0, rating: 3, mistakes: [], answer: 'bánh mì' } }]);
+      await a.setKv('settings', { ...sanitizeSettings(null), newPerDay: 5 });
+      await a.setKv('lastBackup', { at: 1 });
+      const back = readBackup(makeBackup(await a.dump()));
+      ok(back.count === 4 && back.skipped === 1, `count ${back.count} (card, state, log, settings), skipped ${back.skipped} (lastBackup)`);
+      await b.load(back.stores);
+      ok((await b.get('cards', 't1')).vi === 'bánh mì', 'card restored');
+      ok(JSON.stringify(await b.get('states', 't1:spell')) === JSON.stringify(state), 'state restored exactly');
+      ok((await b.all('log')).length === 1 && (await b.getKv('settings')).newPerDay === 5, 'log and settings restored');
+      ok((await b.getKv('lastBackup')) === null, 'lastBackup describes the old device: not restored');
+      await b.batch([{ store: 'cards', del: 't1' }, { store: 'states', del: 't1:spell' }]);
+      ok((await b.all('cards')).length === 0 && (await b.all('states')).length === 0, 'batch delete');
+
+      for (const bad of ['', 'not json', '{}', 'null', JSON.stringify({ kind: 'other-backup', stores: {} })]) throws(() => readBackup(bad), 'refused: ' + bad);
+      const r = readBackup(JSON.stringify({ kind: BACKUP_KIND, format: 1, stores: {
+        cards: [{ ...card, extra: 'dropped' }, { ...card, id: '<bad id>' }, { ...card, vi: '' }, null],
+        states: [state, { ...state, stability: 'high' }],
+        log: [{ id: 'x', key: 'nope', at: 1, rating: 1 }],
+        kv: [['settings', { newPerDay: 'many', other: 1 }], ['__proto__', {}], ['lastBackup', { at: 1 }]],
+        unknown: [{ id: 'z' }],
+      } }));
+      ok(r.stores.cards.length === 1 && !('extra' in r.stores.cards[0]) && r.stores.states.length === 1 && r.stores.log.length === 0, 'only good records, rebuilt field by field');
+      ok(r.stores.kv.length === 1 && r.stores.kv[0][1].newPerDay === 10 && !('other' in r.stores.kv[0][1]), 'settings: known keys of the right type only');
+      ok(!('unknown' in r.stores) && r.skipped === 7, 'unknown stores ignored; skipped ' + r.skipped);
+    } finally { await a.destroy(); await b.destroy(); }
+  });
+
+  await test('release: the service worker caches this version, and every file it lists is served', async () => {
+    const sw = await (await fetch('../sw.js', { cache: 'no-store' })).text();
+    ok(sw.includes(`const VERSION = '${APP}-v${VERSION}'`), `sw.js VERSION must be '${APP}-v${VERSION}' (bump both)`);
+    const files = [...sw.matchAll(/^\s+'([^']+)',$/gm)].map((m) => m[1]);
+    ok(files.includes('js/app.js') && files.includes('vendor/ts-fsrs.js') && files.length >= 5, 'FILES list found');
+    for (const f of files) {
+      const res = await fetch('../' + f, { cache: 'no-store' });
+      ok(res.ok, `${f}: ${res.status} (one missing file stops the whole offline install)`);
+    }
+  });
+}
+
+(async () => {
+  await run();
+  const s = document.getElementById('summary');
+  s.textContent = `${results.pass} passed, ${results.fail} failed · ${APP} ${VERSION}`;
+  s.className = results.fail ? 'fail' : 'pass';
+  results.done = true;
+})();
