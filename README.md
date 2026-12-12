@@ -26,6 +26,7 @@ vn-cards is for people who understand spoken Vietnamese better than they write i
 - **New words start with a pick:** the first time a Writing card comes up, you pick its spelling from look-alikes (hỏi and ngã swapped, d / gi, s / x, n / ng, other tones). Right: it comes back in a few minutes to be typed. Wrong: the slip is named and you type the word once. Settings can switch this off.
 - **Meaning cards** (see the Vietnamese, recall the meaning): tap the card to see the meaning, then swipe right for Good or left for Again, or use the buttons. On a computer: Space or Enter shows the meaning, then 1–4 rate it.
 - **Undo last answer** (under the card, or Ctrl+Z / ⌘Z) takes back the answer you just gave: the card's schedule goes back to what it was and the card shows again. One step only.
+- **Light or dark:** follows the phone by default; Settings → Display can keep it Light or Dark.
 
 ## Development
 

@@ -27,7 +27,19 @@ const app = {
   cardQuery: '',
 };
 
-async function loadSettings() { app.settings = sanitizeSettings(await db.getKv('settings', null)); }
+async function loadSettings() { app.settings = sanitizeSettings(await db.getKv('settings', null)); applyTheme(); }
+
+// Light or dark: 'system' follows the phone (app.css, prefers-color-scheme); 'light' and 'dark' hold one, by
+// data-theme on <html>. The two theme-color metas (the bar above the page) follow: index.html gives each its scheme.
+const THEMES = { system: 'Same as the phone', light: 'Light', dark: 'Dark' };
+const THEME_BG = { light: '#f4f4f2', dark: '#0b0b0b' }; // --bg in app.css
+function applyTheme() {
+  const t = Object.hasOwn(THEMES, app.settings.theme) ? app.settings.theme : 'system';
+  if (t === 'system') document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', t);
+  document.querySelectorAll('meta[name=theme-color][data-scheme]').forEach((m) => {
+    m.setAttribute('content', THEME_BG[t === 'system' ? m.getAttribute('data-scheme') : t]);
+  });
+}
 async function saveSettings() { await db.setKv('settings', app.settings); }
 
 async function loadAll() {
@@ -264,6 +276,9 @@ function flyOff(card, dir) {
   setTimeout(() => ghost.remove(), 350);
 }
 
+/** Only the parts that are there: replaceChildren would write a missing one (null) out as the word "null". */
+const present = (...parts) => parts.filter(Boolean);
+
 const hearBtn = (text) => (currentVoice() ? h('button', { type: 'button', class: 'small', 'aria-label': 'Hear it', onclick: () => say(text) }, '🔊 Hear it') : null);
 
 function sayPrompt(item) {
@@ -347,10 +362,10 @@ function pick(opt) {
   if (app.settings.sayAnswer) say(card.vi);
   markChoices(opt);
   const p = previewNow(r.current);
-  ui.feedback.replaceChildren(
+  ui.feedback.replaceChildren(...present(
     h('p', { class: 'bad', text: '✗ Not quite' }),
     res.mistakes.length ? h('ul', { class: 'mistakes' }, res.mistakes.map((m) => h('li', { lang: 'vi', text: m.text }))) : null,
-    card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null);
+    card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null));
   ui.tip.textContent = '';
   ui.input.hidden = false;
   ui.input.value = '';
@@ -401,12 +416,12 @@ function doCheck() {
       if (i) compare.append(' ');
       compare.append(h('span', { class: s.ok ? 's-ok' : 's-bad', text: s.expected }));
     });
-    ui.feedback.replaceChildren(
+    ui.feedback.replaceChildren(...present(
       h('p', { class: 'bad', text: '✗ Not quite' }),
       res.perSyllable.length ? compare : answerLine(card),
       h('p', { class: 'muted' }, 'You wrote: ', h('span', { class: 'typed', lang: 'vi', text: typed })),
       res.mistakes.length ? h('ul', { class: 'mistakes' }, res.mistakes.map((m) => h('li', { lang: 'vi', text: m.text }))) : null,
-      card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null);
+      card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null));
     ui.input.value = '';
     ui.input.placeholder = 'Type it once, correctly';
     ui.buttons.replaceChildren(ratingBtn(AGAIN, 'Again', p[AGAIN], 'primary'), h('button', { type: 'button', onclick: () => answer(GOOD, []) }, 'I was right'));
@@ -442,7 +457,7 @@ function reveal() {
   const r = app.session, card = r.current.card, ui = r.ui;
   r.phase = 'shown';
   const p = previewNow(r.current);
-  ui.feedback.replaceChildren(h('p', { class: 'en', text: card.en || '(no meaning on this card)' }), card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null);
+  ui.feedback.replaceChildren(...present(h('p', { class: 'en', text: card.en || '(no meaning on this card)' }), card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null));
   ui.buttons.replaceChildren(ratingBtn(AGAIN, 'Again', p[AGAIN]), ratingBtn(HARD, 'Hard', p[HARD]), ratingBtn(GOOD, 'Good', p[GOOD], 'primary'), ratingBtn(EASY, 'Easy', p[EASY]));
   ui.tip.textContent = meaningTip('shown');
 }
@@ -529,7 +544,7 @@ function drawDone() {
     h('div', { class: 'card' },
       r && r.answered ? h('p', { text: `${plural(r.answered, 'answer')} · ${r.right} of ${r.seen.size} right the first time.` }) : h('p', { text: 'Nothing is due right now.' }),
       h('div', { class: 'row' },
-        h('a', { class: 'btn', href: '#today' }, 'Back to Today'),
+        h('a', { class: 'btn primary', href: '#today' }, 'Back to Today'),
         r && r.undo ? h('button', { type: 'button', onclick: () => undo() }, '↶ Undo last answer') : null)),
   );
 }
@@ -715,6 +730,9 @@ async function renderSettings() {
   const perDay = h('select', { id: 's-new' }, [0, 5, 10, 15, 20, 30, 50].map((n) => h('option', { value: n, selected: n === app.settings.newPerDay }, String(n))));
   perDay.addEventListener('change', async () => { app.settings.newPerDay = Number(perDay.value); app.settings = sanitizeSettings(app.settings); await saveSettings(); toast('Saved.', 1500); });
 
+  const theme = h('select', { id: 's-theme' }, Object.keys(THEMES).map((k) => h('option', { value: k, selected: k === app.settings.theme }, THEMES[k])));
+  theme.addEventListener('change', async () => { app.settings.theme = theme.value; app.settings = sanitizeSettings(app.settings); applyTheme(); await saveSettings(); toast('Saved.', 1500); });
+
   const voiceLine = h('p', { class: 'hint', text: voiceWords(currentVoice()) });
   watchVoices((v) => { voiceLine.textContent = voiceWords(v); });
 
@@ -748,6 +766,9 @@ async function renderSettings() {
       toggle('sayAnswer', 'Say the answer after you check'),
       voiceLine,
       h('button', { type: 'button', onclick: () => { if (!say('Xin chào')) toast('No Vietnamese voice on this device yet.'); } }, '🔊 Test the voice')),
+    h('div', { class: 'card' },
+      h('h2', { text: 'Display' }),
+      h('label', { class: 'check between', for: 's-theme' }, 'Light or dark', theme)),
     h('div', { class: 'card' },
       h('h2', { text: 'Backup' }),
       h('p', { class: 'muted', text: await lastBackupWords() }),

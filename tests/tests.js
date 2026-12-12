@@ -203,6 +203,7 @@ async function run() {
     const s = sanitizeSettings({ newPerDay: 500, spell: false, mean: false, sayPrompt: 'yes', extra: 1 });
     ok(s.newPerDay === 100 && s.spell === true && s.sayPrompt === true && !('extra' in s), 'clamped, one kind kept on, wrong types dropped ' + JSON.stringify(s));
     ok(sanitizeSettings({ newPerDay: 7.6 }).newPerDay === 8 && sanitizeSettings({ newPerDay: NaN }).newPerDay === 10, 'whole numbers');
+    ok(sanitizeSettings({ theme: 'dark' }).theme === 'dark' && sanitizeSettings({ theme: 'purple' }).theme === 'system', 'theme only from its list');
     const c = sanitizeCard({ id: 'a1', vi: '  Xin chào ', en: 'hi', tags: 'x, y; x', added: 1, order: 2, extra: 'no' });
     ok(c && c.vi === 'Xin chào' && c.tags.join() === 'x,y' && !('extra' in c) && c.note === '', JSON.stringify(c));
     ok(!sanitizeCard({ id: 'a1', vi: '', added: 1 }) && !sanitizeCard({ id: '<x>', vi: 'a', added: 1 }) && !sanitizeCard({ id: 'a', vi: 'a', added: 'today' }), 'bad cards refused');

@@ -6,20 +6,28 @@
   --bg: #0b0b0b;
   --surface: #191919;
   --surface-2: #222;
-  --line: #2c2c2c;
+  --line: #2c2c2c; /* card and list rules: decoration */
+  --edge: #707070; /* the edge of a button or a field: 3:1 or more on every background */
   --text: #efefef;
   --text-2: #9c9c9c;
   --accent: #338ced;
   --accent-fill: #1b64be; /* behind white text: 5.9:1 */
   --danger: #eb6263;
   --bar: #111;
+  --ok: #4cc27a;
+  --bad: #f07474;
+  --bad-tint: #442b2b; /* behind the syllable that was missed */
   --tab-h: 58px;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, sans-serif;
   font-size: 16px;
 }
+/* Light: when the phone is light, unless Settings says Dark; or always, when Settings says Light (data-theme on
+   <html>, set by applyTheme in app.js). The two lists must stay the same. */
 @media (prefers-color-scheme: light) {
-  :root { --bg: #f4f4f2; --surface: #fff; --surface-2: #ececea; --line: #dcdcd8; --text: #161616; --text-2: #5c5c5c; --accent: #1b64be; --danger: #b3261e; --bar: #fafaf8; }
+  :root:not([data-theme=dark]) { --bg: #f4f4f2; --surface: #fff; --surface-2: #ececea; --line: #dcdcd8; --edge: #868686; --text: #161616; --text-2: #5c5c5c; --accent: #1b64be; --danger: #b3261e; --bar: #fafaf8; --ok: #17733d; --bad: #b3261e; --bad-tint: #f4dedd; }
 }
+:root[data-theme=light] { color-scheme: light; --bg: #f4f4f2; --surface: #fff; --surface-2: #ececea; --line: #dcdcd8; --edge: #868686; --text: #161616; --text-2: #5c5c5c; --accent: #1b64be; --danger: #b3261e; --bar: #fafaf8; --ok: #17733d; --bad: #b3261e; --bad-tint: #f4dedd; }
+:root[data-theme=dark] { color-scheme: dark; }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
 body { display: flex; flex-direction: column; overflow: hidden; position: relative; -webkit-text-size-adjust: 100%; }
@@ -52,21 +60,22 @@ a { color: var(--accent); }
 .top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin: 0 0 8px; }
 .top h1 { margin: 0; }
 .top span { color: var(--text-2); font-size: 0.85rem; }
+.top a, .foot a { display: inline-block; padding: 12px 0; } /* a text link is still a 44px target */
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 12px; margin: 12px auto; }
 .card > :first-child { margin-top: 0; }
 .card > :last-child { margin-bottom: 0; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .grow { flex: 1; min-width: 0; }
 
-button, .btn, input[type=text] { font: inherit; color: var(--text); background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+button, .btn, input[type=text] { font: inherit; color: var(--text); background: var(--surface-2); border: 1px solid var(--edge); border-radius: 10px; padding: 10px 14px; }
 button, .btn { cursor: pointer; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
-button:disabled { opacity: 0.5; cursor: default; }
+button:disabled { opacity: 0.65; cursor: default; }
 button.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: #fff; font-weight: 600; }
 button.small { padding: 4px 12px; font-size: 0.9rem; }
 button.wide { width: 100%; }
 input[type=text] { min-height: 44px; font-size: 16px; } /* 16px or more: iOS won't zoom the page on focus */
 .add input { flex: 1; min-width: 0; }
-.check { display: flex; gap: 10px; align-items: center; min-height: 44px; }
+.check { display: flex; gap: 10px; align-items: center; min-height: 44px; padding: 6px 0; line-height: 1.3; }
 .check input { width: 22px; height: 22px; flex: none; }
 /* a file picker that looks like the other buttons: the real input sits inside the label, hidden from sight only */
 .btn.file { position: relative; overflow: hidden; }
@@ -80,12 +89,10 @@ input[type=text] { min-height: 44px; font-size: 16px; } /* 16px or more: iOS won
 .list small { color: var(--text-2); }
 
 /* ---------- vn-cards ---------- */
-:root { --ok: #4cc27a; --bad: #f07474; }
-@media (prefers-color-scheme: light) { :root { --ok: #17733d; --bad: #b3261e; } }
 a.btn { color: var(--text); text-decoration: none; }
 a.btn.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: #fff; font-weight: 600; }
 button.danger { color: var(--danger); }
-input[type=search], select, textarea { font: inherit; font-size: 16px; color: var(--text); background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+input[type=search], select, textarea { font: inherit; font-size: 16px; color: var(--text); background: var(--surface-2); border: 1px solid var(--edge); border-radius: 10px; padding: 10px 12px; }
 input[type=search] { width: 100%; min-height: 44px; display: block; }
 select { min-height: 44px; }
 textarea { width: 100%; resize: vertical; }
@@ -102,8 +109,10 @@ textarea { width: 100%; resize: vertical; }
 .review .prompt { margin-bottom: 12px; }
 .review .prompt .row { min-height: 34px; }
 .en { font-size: 1.35rem; font-weight: 600; margin: 4px 0 8px; overflow-wrap: anywhere; }
-.vi { font-size: 1.6rem; font-weight: 650; margin: 4px 0 8px; overflow-wrap: anywhere; }
-#answer { width: 100%; font-size: 1.3rem; min-height: 52px; }
+/* Vietnamese to read at a glance: large and not too heavy, so the tone and vowel marks stay apart; room above and
+   below for stacked marks (ẫ, ộ, ữ) */
+.vi { font-size: 2rem; font-weight: 600; line-height: 1.4; margin: 4px 0 8px; overflow-wrap: anywhere; }
+#answer { width: 100%; font-size: 1.5rem; min-height: 56px; }
 #answer[hidden] { display: none; }
 .feedback { margin: 10px 0; }
 .feedback:empty { display: none; }
@@ -111,23 +120,30 @@ textarea { width: 100%; resize: vertical; }
 .ok { color: var(--ok); font-weight: 650; }
 .bad { color: var(--bad); font-weight: 650; }
 .s-ok { color: var(--ok); }
-.s-bad { color: var(--bad); text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
-.typed { color: var(--text); text-decoration: line-through; text-decoration-color: var(--bad); }
+/* the right spelling of a missed syllable: plain text on a tint (not red: it is the answer), with a line under the
+   box, clear of the dot of nặng */
+.s-bad { color: var(--text); background: var(--bad-tint); border-radius: 6px; padding: 0 4px; box-shadow: inset 0 -2px var(--bad); }
+/* what was typed: no line through it (that would hide the bar of đ) */
+.typed { color: var(--text); font-size: 1.25rem; font-weight: 600; }
 .mistakes { margin: 6px 0; padding-left: 20px; }
 .mistakes li { margin: 3px 0; }
 .answers { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin-top: 12px; }
 .answers button { flex-direction: column; gap: 1px; padding: 8px 6px; }
-.answers small { font-size: 0.75rem; opacity: 0.8; font-weight: 400; }
+.answers small { font-size: 0.75rem; font-weight: 400; }
 
 /* New words: pick the spelling from look-alikes */
 .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 12px; }
 .choices.long { grid-template-columns: 1fr; }
 .choices:empty { display: none; }
-.choice { font-size: 1.3rem; font-weight: 600; min-height: 56px; gap: 8px; overflow-wrap: anywhere; }
+.choice { font-size: 1.6rem; font-weight: 600; line-height: 1.4; min-height: 64px; gap: 8px; overflow-wrap: anywhere; }
+.choices.long .choice { font-size: 1.3rem; }
 .choice small { font-size: 0.75rem; font-weight: 400; color: var(--text-2); }
 .choice.is-right, .choice.is-wrong { opacity: 1; border-width: 2px; }
 .choice.is-right { border-color: var(--ok); color: var(--ok); }
-.choice.is-wrong { border-color: var(--bad); color: var(--bad); text-decoration: line-through; }
+.choice.is-wrong { border-color: var(--bad); color: var(--bad); }
+/* a sign as well as a colour, and no line through the word (it would hide the bar of đ) */
+.choice.is-right::before { content: "✓"; }
+.choice.is-wrong::before { content: "✗"; }
 
 /* Meaning cards: tap to flip, swipe to rate (js/swipe.js). pan-y leaves up-and-down drags to the page, so it scrolls. */
 .review { position: relative; transition: transform 0.18s ease-out, border-color 0.12s; }
@@ -138,6 +154,7 @@ textarea { width: 100%; resize: vertical; }
 /* the stamp sits on the side that stays on screen: Good top left as the card goes right, Again top right */
 .stamp { position: absolute; top: 10px; right: 12px; margin: 0; padding: 2px 10px; background: var(--surface); border: 2px solid currentColor; border-radius: 8px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; opacity: var(--sure, 0); pointer-events: none; }
 .to-good .stamp { color: var(--ok); left: 12px; right: auto; }
+.review.to-good .kind { opacity: calc(1 - var(--sure, 0)); } /* the Good stamp comes in over this label */
 .to-again .stamp { color: var(--bad); }
 .ghost { position: fixed; margin: 0; z-index: 30; pointer-events: none; transition: transform 0.3s ease-in, opacity 0.3s ease-in; }
 .review .tip { margin: 10px 0 0; text-align: center; }
@@ -148,7 +165,7 @@ button.linkbtn { background: none; border: 0; color: var(--accent); padding: 8px
 button.linkbtn[hidden] { display: none; }
 
 .cards .cardlink { display: block; color: var(--text); text-decoration: none; }
-.cards .w { font-weight: 600; }
+.cards .w { font-weight: 600; font-size: 1.15rem; }
 .pill { font-size: 0.75rem; color: var(--text-2); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
 .form .field { display: block; margin: 0 0 12px; }
 .form .field span { display: block; color: var(--text-2); font-size: 0.85rem; margin-bottom: 4px; }

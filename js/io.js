@@ -14,10 +14,11 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 export const KINDS = ['spell', 'mean']; // spell: see the meaning, type the Vietnamese · mean: see the Vietnamese, recall the meaning
 const STATE_ID = /^([A-Za-z0-9_-]{1,64}):(spell|mean)$/;
 
-export const SETTING_DEFAULTS = { newPerDay: 10, spell: true, mean: true, pickFirst: true, sayPrompt: true, sayAnswer: true };
+export const SETTING_DEFAULTS = { newPerDay: 10, spell: true, mean: true, pickFirst: true, sayPrompt: true, sayAnswer: true, theme: 'system' };
 const SETTING_RANGE = { newPerDay: [0, 100] };
+const SETTING_CHOICES = { theme: ['system', 'light', 'dark'] };
 
-/** Keep only known settings, each with the default's type, numbers inside their range. */
+/** Keep only known settings, each with the default's type, numbers inside their range, strings from their list. */
 export function sanitizeSettings(raw, defaults = SETTING_DEFAULTS) {
   const out = { ...defaults };
   if (!raw || typeof raw !== 'object') return out;
@@ -27,6 +28,8 @@ export function sanitizeSettings(raw, defaults = SETTING_DEFAULTS) {
       if (!Number.isFinite(raw[k])) continue;
       const [lo, hi] = SETTING_RANGE[k] || [-Infinity, Infinity];
       out[k] = Math.min(hi, Math.max(lo, Math.round(raw[k])));
+    } else if (typeof raw[k] === 'string') {
+      if (!SETTING_CHOICES[k] || SETTING_CHOICES[k].includes(raw[k])) out[k] = raw[k];
     } else out[k] = raw[k];
   }
   if (!out.spell && !out.mean) out.spell = true; // at least one way to practise
