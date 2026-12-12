@@ -97,6 +97,7 @@ input[type=search] { width: 100%; min-height: 44px; display: block; }
 select { min-height: 44px; }
 textarea { width: 100%; resize: vertical; }
 .check.between { justify-content: space-between; }
+.from select { max-width: 62%; text-overflow: ellipsis; }
 
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; text-align: center; }
 .stat b { display: block; font-size: 1.6rem; font-weight: 650; }

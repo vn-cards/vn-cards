@@ -11,7 +11,7 @@ vn-cards is for people who understand spoken Vietnamese better than they write i
 ## Using it on an iPhone
 
 1. Open the address in Safari → Share → **Add to Home Screen**, then open vn-cards from the Home Screen. It works offline after the first visit.
-2. **Voice:** Settings → Accessibility → Spoken Content → Voices → Vietnamese, download a voice, then reopen vn-cards. **Keyboard:** Settings → General → Keyboard → Keyboards → Add New Keyboard → Vietnamese (Telex or VNI).
+2. **Voice:** Settings → Accessibility → Spoken Content → Voices → Vietnamese, download a voice, then reopen vn-cards. Silent Mode mutes the voice: turn it off to hear words. **Keyboard:** Settings → General → Keyboard → Keyboards → Add New Keyboard → Vietnamese (Telex or VNI).
 3. **Cards:** load the 30 sample words, add your own one at a time, or import a CSV file (columns `vi, en, note, tags`, or `Vietnamese, English, Notes, Section`).
 4. **Back up now and then:** Settings → **Back up now** opens the share menu; save the file somewhere off the phone. A backup holds your cards and your practice history.
 5. Your data lives only in this Home Screen copy. Deleting the icon can delete its data, and a new copy (a new icon or address) starts empty: back up first, add the new copy, **Restore…** the backup into it, then delete the old one.
@@ -27,6 +27,7 @@ vn-cards is for people who understand spoken Vietnamese better than they write i
 - **Meaning cards** (see the Vietnamese, recall the meaning): tap the card to see the meaning, then swipe right for Good or left for Again, or use the buttons. On a computer: Space or Enter shows the meaning, then 1–4 rate it.
 - **Undo last answer** (under the card, or Ctrl+Z / ⌘Z) takes back the answer you just gave: the card's schedule goes back to what it was and the card shows again. One step only.
 - **Light or dark:** follows the phone by default; Settings → Display can keep it Light or Dark.
+- **Lists are tags.** A card's tags (from the CSV's tags or Section column, or typed on the card) are its lists. **Today → New words from** picks the list new words come from; words already started keep coming back when due, whatever their list. The Cards search finds a list by its tag.
 
 ## Development
 

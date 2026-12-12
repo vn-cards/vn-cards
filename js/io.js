@@ -15,11 +15,13 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 export const KINDS = ['spell', 'mean']; // spell: see the meaning, type the Vietnamese · mean: see the Vietnamese, recall the meaning
 const STATE_ID = /^([A-Za-z0-9_-]{1,64}):(spell|mean)$/;
 
-export const SETTING_DEFAULTS = { newPerDay: 10, spell: true, mean: true, pickFirst: true, sayPrompt: true, sayAnswer: true, theme: 'system' };
+// newFrom: the list (a tag) new words come from; '' = all lists
+export const SETTING_DEFAULTS = { newPerDay: 10, spell: true, mean: true, pickFirst: true, sayPrompt: true, sayAnswer: true, theme: 'system', newFrom: '' };
 const SETTING_RANGE = { newPerDay: [0, 100] };
 const SETTING_CHOICES = { theme: ['system', 'light', 'dark'] };
+const SETTING_TEXT = { newFrom: 40 }; // free text settings and their longest length (a tag is at most 40)
 
-/** Keep only known settings, each with the default's type, numbers inside their range, strings from their list. */
+/** Keep only known settings, each with the default's type, numbers inside their range, strings from their list or within their length. */
 export function sanitizeSettings(raw, defaults = SETTING_DEFAULTS) {
   const out = { ...defaults };
   if (!raw || typeof raw !== 'object') return out;
@@ -30,7 +32,9 @@ export function sanitizeSettings(raw, defaults = SETTING_DEFAULTS) {
       const [lo, hi] = SETTING_RANGE[k] || [-Infinity, Infinity];
       out[k] = Math.min(hi, Math.max(lo, Math.round(raw[k])));
     } else if (typeof raw[k] === 'string') {
-      if (!SETTING_CHOICES[k] || SETTING_CHOICES[k].includes(raw[k])) out[k] = raw[k];
+      const fits = Object.hasOwn(SETTING_CHOICES, k) ? SETTING_CHOICES[k].includes(raw[k])
+        : Object.hasOwn(SETTING_TEXT, k) && raw[k].length <= SETTING_TEXT[k];
+      if (fits) out[k] = raw[k];
     } else out[k] = raw[k];
   }
   if (!out.spell && !out.mean) out.spell = true; // at least one way to practise

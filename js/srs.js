@@ -67,9 +67,31 @@ export function dayStart(now) {
 const byOrder = (a, b) => a.order - b.order || a.added - b.added || (a.id < b.id ? -1 : 1);
 
 /**
- * The practice session for now: { items: [{ key, card, kind, state (null = new) }], due, fresh, newCards, doneToday }.
- * Writing items (due ones oldest first, then new), then meaning items the same way. New cards are limited to
- * settings.newPerDay a day, counting cards first practised today.
+ * The lists (a card's tags) for choosing where new words come from: [{ tag, words, waiting }], sorted by name.
+ * waiting = words in the list with a kind of practice (of those switched on) not started yet.
+ */
+export function lists(cards, states, settings) {
+  const kinds = KINDS.filter((k) => settings[k]);
+  const have = new Set(states.map((s) => s.id));
+  const byTag = new Map();
+  for (const c of cards) {
+    const waits = kinds.some((k) => !have.has(`${c.id}:${k}`));
+    for (const t of c.tags) {
+      const e = byTag.get(t) || { tag: t, words: 0, waiting: 0 };
+      e.words++;
+      if (waits) e.waiting++;
+      byTag.set(t, e);
+    }
+  }
+  return [...byTag.values()].sort((a, b) => a.tag.localeCompare(b.tag, 'vi'));
+}
+
+/**
+ * The practice session for now: { items: [{ key, card, kind, state (null = new) }], due, fresh, newCards, doneToday,
+ * newFrom, waiting }. Writing items (due ones oldest first, then new), then meaning items the same way. New cards are
+ * limited to settings.newPerDay a day, counting cards first practised today, and come from settings.newFrom (one
+ * list) when it is set; due cards come back whatever their list. waiting = words not started yet that new words can
+ * still come from.
  */
 export function buildSession({ cards, states, log = [], settings, now }) {
   const kinds = KINDS.filter((k) => settings[k]);
@@ -80,19 +102,23 @@ export function buildSession({ cards, states, log = [], settings, now }) {
   const introducedToday = new Set(states.filter((s) => s.introduced >= start && s.introduced < end).map((s) => s.card));
   const slots = Math.max(0, settings.newPerDay - introducedToday.size);
   const started = new Set(states.map((s) => s.card));
+  // new words from one list when one is chosen; a list no card has any more means all lists again
+  const from = settings.newFrom && cards.some((c) => c.tags.includes(settings.newFrom)) ? settings.newFrom : '';
+  const inList = (c) => !from || c.tags.includes(from);
   // cards never practised, then cards with a kind not yet started (a kind switched on later)
   const pending = cards.filter((c) => kinds.some((k) => !stateById.has(`${c.id}:${k}`))).sort((a, b) => (started.has(a.id) - started.has(b.id)) || byOrder(a, b));
   const newCards = [];
   for (const c of pending) {
-    if (introducedToday.has(c.id)) newCards.push(c); // already counted today
-    else if (newCards.filter((n) => !introducedToday.has(n.id)).length < slots) newCards.push(c);
+    if (introducedToday.has(c.id)) newCards.push(c); // already counted today, whichever list it is in
+    else if (inList(c) && newCards.filter((n) => !introducedToday.has(n.id)).length < slots) newCards.push(c);
   }
+  const waiting = pending.filter((c) => !introducedToday.has(c.id) && inList(c)).length;
   const fresh = (kind) => newCards.filter((c) => kinds.includes(kind) && !stateById.has(`${c.id}:${kind}`))
     .map((c) => ({ key: `${c.id}:${kind}`, card: c, kind, state: null }));
   const dueOf = (kind) => due.filter((s) => s.kind === kind).map((s) => ({ key: s.id, card: cardById.get(s.card), kind, state: s }));
   // all writing first, then all meaning, so a phone's keyboard stays up through the typing part
   const items = [...dueOf('spell'), ...fresh('spell'), ...dueOf('mean'), ...fresh('mean')];
-  return { items, due: due.length, fresh: items.length - due.length, newCards: newCards.length, doneToday: log.filter((l) => l.at >= start && l.at < end).length };
+  return { items, due: due.length, fresh: items.length - due.length, newCards: newCards.length, doneToday: log.filter((l) => l.at >= start && l.at < end).length, newFrom: from, waiting };
 }
 
 /** After an answer: put the item back in the session if it is due again soon (a learning step), a few items later. */

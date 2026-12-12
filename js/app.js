@@ -8,7 +8,7 @@ import {
   makeBackup, readBackup, sanitizeSettings, sanitizeCard, SETTING_DEFAULTS, KINDS, MAX_WORD, MAX_MEANING, MAX_TEXT, newId,
 } from './io.js';
 import { check, clean, plain, codeLabel, spellingChoices } from './viet.js';
-import { AGAIN, HARD, GOOD, EASY, rate, preview, spanWords, buildSession, requeue, freshState, nextDue, slips } from './srs.js';
+import { AGAIN, HARD, GOOD, EASY, rate, preview, spanWords, buildSession, requeue, freshState, nextDue, slips, lists } from './srs.js';
 import { cardsFromCsv, planImport, toCsv } from './csv.js';
 import { SAMPLE, SAMPLE_TAG } from './sample.js';
 import { watchVoices, currentVoice, say } from './speak.js';
@@ -107,8 +107,11 @@ async function renderToday() {
         : new Date(next).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
       rest = h('p', { class: 'muted', text: next === null ? 'Nothing to practise.' : `All done for now. Next card ${when}.` });
     }
+    const ls = lists(data.cards, data.states, app.settings);
     main = h('div', { class: 'card' },
       h('div', { class: 'stats' }, stat(s.due, 'due'), stat(s.newCards, 'new'), stat(s.doneToday, 'answered today')),
+      ls.length && app.settings.newPerDay > 0 ? newFromPicker(ls, s.newFrom) : null,
+      s.newFrom && s.waiting === 0 ? h('p', { class: 'hint', text: `Every word in “${s.newFrom}” has been started. Pick another list for new words.` }) : null,
       s.items.length ? h('button', { type: 'button', class: 'primary wide', onclick: startSession }, `Start · ${s.items.length}`) : rest,
       app.settings.newPerDay === 0 ? h('p', { class: 'hint', text: 'New words are off (Settings).' }) : null);
   }
@@ -122,6 +125,20 @@ async function renderToday() {
       h('ul', { class: 'slips' }, sl.map((x) => h('li', {}, h('span', { text: codeLabel(x.code) }), h('b', { text: String(x.n) }))))) : null,
     TEST ? h('button', { type: 'button', class: 'wide', onclick: makeAllDue }, 'Test: make every practised card due now') : null,
   );
+}
+
+/** "New words from": all lists, or one (a tag). Words already started come back when due, whatever their list. */
+function newFromPicker(ls, current) {
+  const sel = h('select', { id: 't-from' },
+    h('option', { value: '', selected: !current }, 'All lists'),
+    ls.map((l) => h('option', { value: l.tag, selected: l.tag === current }, `${l.tag} · ${l.waiting} not started`)));
+  sel.addEventListener('change', async () => {
+    app.settings.newFrom = sel.value;
+    app.settings = sanitizeSettings(app.settings);
+    await saveSettings();
+    route();
+  });
+  return h('label', { class: 'check between from', for: 't-from' }, 'New words from', sel);
 }
 
 /** Add the sample deck (skipping words already here). */
@@ -708,7 +725,7 @@ async function backUp(btn) {
 }
 
 function voiceWords(v) {
-  return v ? `Voice: ${v.name} (on this device).`
+  return v ? `Voice: ${v.name} (on this device). Hear nothing on an iPhone? Turn Silent Mode off: it mutes the voice.`
     : `No Vietnamese voice on this device, so words aren’t said aloud. On an iPhone: Settings → Accessibility → Spoken Content → Voices → Vietnamese, then reopen ${APP}. (Online voices are never used: they would send each word to another company.)`;
 }
 

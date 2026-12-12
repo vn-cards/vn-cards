@@ -7,7 +7,7 @@ import { h } from '../js/ui.js';
 import { makeDb, STORES } from '../js/db.js';
 import { makeBackup, readBackup, SANITIZE, BACKUP_KIND, BACKUP_FORMAT, sanitizeSettings, sanitizeCard, sanitizeState, sanitizeLog, cleanTags } from '../js/io.js';
 import { check, analyze, syllables, plain, variants, sameSpelling, codeLabel, retone, letterSwaps, spellingChoices } from '../js/viet.js';
-import { AGAIN, HARD, GOOD, EASY, freshState, rate, preview, spanWords, dayStart, buildSession, requeue, slips, nextDue } from '../js/srs.js';
+import { AGAIN, HARD, GOOD, EASY, freshState, rate, preview, spanWords, dayStart, buildSession, requeue, slips, nextDue, lists } from '../js/srs.js';
 import { parseCsv, cardsFromCsv, planImport, toCsv } from '../js/csv.js';
 import { SAMPLE } from '../js/sample.js';
 import { pickVoice } from '../js/speak.js';
@@ -152,6 +152,31 @@ async function run() {
     const p = preview(s3, s3.due);
     ok(p[AGAIN] <= p[HARD] && p[HARD] <= p[GOOD] && p[GOOD] <= p[EASY] && p[AGAIN] > 0, 'previews ordered ' + JSON.stringify(p));
     ok(spanWords(90000) === '2 min' && spanWords(3 * DAY) === '3 days' && spanWords(DAY) === '1 day' && spanWords(5 * 3600000) === '5 h', 'span words');
+  });
+
+  await test('srs: new words can come from one list; started words come back whatever their list', () => {
+    const tagsOf = [['sample'], ['sample'], ['Food & Eating', 'Restaurant phrases'], ['Food & Eating'], ['Time'], []];
+    const cards = tagsOf.map((tags, i) => ({ id: 'c' + i, vi: 'từ ' + i, en: 'word ' + i, note: '', tags, added: T0 - DAY, order: i, source: 'test' }));
+    const food = sanitizeSettings({ newPerDay: 10, newFrom: 'Food & Eating' });
+    let s = buildSession({ cards, states: [], settings: food, now: T0 });
+    ok(s.newFrom === 'Food & Eating' && s.newCards === 2 && s.waiting === 2, `only the list's words are new: ${s.newCards}, waiting ${s.waiting}`);
+    ok(s.items.every((i) => ['c2', 'c3'].includes(i.card.id)), 'items: ' + s.items.map((i) => i.key).join());
+    // a sample word due now, and a Time word started today (writing only): both still come up
+    const due = { ...rate(freshState('c0', 'spell', T0 - 5 * DAY), GOOD, T0 - 5 * DAY), due: T0 - MIN };
+    const today = { ...rate(freshState('c4', 'spell', T0 - 2 * MIN), GOOD, T0 - 2 * MIN), due: T0 + 9 * MIN };
+    s = buildSession({ cards, states: [due, today], settings: food, now: T0 });
+    ok(s.items.some((i) => i.key === 'c0:spell'), 'a due word from another list comes back');
+    ok(s.items.some((i) => i.key === 'c4:mean'), 'a word started today keeps its other kind, even from another list');
+    ok(s.items.some((i) => i.key === 'c2:spell') && !s.items.some((i) => i.card.id === 'c1' || i.card.id === 'c5'), 'new words still only from the list');
+    s = buildSession({ cards, states: [], settings: sanitizeSettings({ newPerDay: 10, newFrom: 'gone' }), now: T0 });
+    ok(s.newFrom === '' && s.newCards === 6, 'a list no card has any more: all lists again');
+    const ls = lists(cards, [due, today], food);
+    ok(ls.map((l) => l.tag).join('|') === 'Food & Eating|Restaurant phrases|sample|Time', 'lists by name: ' + ls.map((l) => l.tag).join('|'));
+    const t = ls.find((l) => l.tag === 'Time'), sm = ls.find((l) => l.tag === 'sample');
+    ok(t.words === 1 && t.waiting === 1 && sm.words === 2 && sm.waiting === 2, 'a word with a kind not yet started is still waiting');
+    const both = ['spell', 'mean'].map((k) => ({ ...freshState('c3', k, T0), id: 'c3:' + k }));
+    ok(lists(cards, both, food).find((l) => l.tag === 'Food & Eating').waiting === 1, 'a word started in both kinds is no longer waiting');
+    ok(sanitizeSettings({ newFrom: 'Time' }).newFrom === 'Time' && sanitizeSettings({ newFrom: 'x'.repeat(41) }).newFrom === '' && sanitizeSettings({ newFrom: 3 }).newFrom === '', 'the list setting: text of a tag’s length only');
   });
 
   await test('srs: a session is due cards first, then today’s new cards, within the daily limit', () => {
