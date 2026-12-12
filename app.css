@@ -119,6 +119,16 @@ textarea { width: 100%; resize: vertical; }
 .answers button { flex-direction: column; gap: 1px; padding: 8px 6px; }
 .answers small { font-size: 0.75rem; opacity: 0.8; font-weight: 400; }
 
+/* New words: pick the spelling from look-alikes */
+.choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 12px; }
+.choices.long { grid-template-columns: 1fr; }
+.choices:empty { display: none; }
+.choice { font-size: 1.3rem; font-weight: 600; min-height: 56px; gap: 8px; overflow-wrap: anywhere; }
+.choice small { font-size: 0.75rem; font-weight: 400; color: var(--text-2); }
+.choice.is-right, .choice.is-wrong { opacity: 1; border-width: 2px; }
+.choice.is-right { border-color: var(--ok); color: var(--ok); }
+.choice.is-wrong { border-color: var(--bad); color: var(--bad); text-decoration: line-through; }
+
 /* Meaning cards: tap to flip, swipe to rate (js/swipe.js). pan-y leaves up-and-down drags to the page, so it scrolls. */
 .review { position: relative; transition: transform 0.18s ease-out, border-color 0.12s; }
 .review.dragging { transition: none; }

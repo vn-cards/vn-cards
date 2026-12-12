@@ -6,7 +6,7 @@ import { APP, VERSION } from '../js/config.js';
 import { h } from '../js/ui.js';
 import { makeDb, STORES } from '../js/db.js';
 import { makeBackup, readBackup, SANITIZE, BACKUP_KIND, sanitizeSettings, sanitizeCard, sanitizeState, sanitizeLog, cleanTags } from '../js/io.js';
-import { check, analyze, syllables, plain, variants, sameSpelling, codeLabel } from '../js/viet.js';
+import { check, analyze, syllables, plain, variants, sameSpelling, codeLabel, retone, letterSwaps, spellingChoices } from '../js/viet.js';
 import { AGAIN, HARD, GOOD, EASY, freshState, rate, preview, spanWords, dayStart, buildSession, requeue, slips, nextDue } from '../js/srs.js';
 import { parseCsv, cardsFromCsv, planImport, toCsv } from '../js/csv.js';
 import { SAMPLE } from '../js/sample.js';
@@ -91,6 +91,49 @@ async function run() {
     ok(r.perSyllable.map((s) => s.ok).join() === 'true,false' && r.target === 'ngân hàng', 'per-syllable result');
     ok(!check('', 'a').ok && !check('a', '').ok && !check('a', '   ').ok, 'empty never counts as right');
     ok(codeLabel('tone:hỏi/ngã') === 'hỏi ↔ ngã (tone)' && codeLabel('initial:d/gi') === 'd ↔ gi (first letters)' && codeLabel('nomarks') === 'typed without marks', 'labels');
+  });
+
+  await test('viet: look-alike spellings for "pick the spelling"', () => {
+    const eq = (a, b, msg) => ok(a === b, `${msg || ''} got ${a}, want ${b}`);
+    eq(retone('nghĩ', 'hỏi'), 'nghỉ'); eq(retone('nghĩ', 'ngang'), 'nghi'); eq(retone('Nghĩ', 'nặng'), 'nghị', 'lower case:');
+    eq(retone('mua', 'sắc'), 'múa'); eq(retone('khoai', 'sắc'), 'khoái'); eq(retone('gi', 'huyền'), 'gì');
+    eq(retone('tiên', 'sắc'), 'tiến'); eq(retone('người', 'sắc'), 'ngưới'); eq(retone('toan', 'sắc'), 'toán');
+    ok(check('hòa', retone('hoa', 'huyền')).ok && check('thủy', retone('thuy', 'hỏi')).ok, 'placement the checker accepts');
+    ok(retone('x1', 'sắc') === null && retone('nghĩ', 'nope') === null, 'unreadable → null');
+    const has = (list, w) => ok(list.includes(w), `${w} missing from ${list.join(', ')}`);
+    has(letterSwaps('giữ'), 'dữ'); has(letterSwaps('dì'), 'gì'); has(letterSwaps('dì'), 'vì'); has(letterSwaps('gì'), 'dì');
+    has(letterSwaps('trường'), 'chường'); has(letterSwaps('trường'), 'trườn'); has(letterSwaps('sửa'), 'xửa'); has(letterSwaps('mát'), 'mác');
+    ok(letterSwaps('nghĩ').length === 0, 'nothing to swap in nghĩ');
+
+    let seed = 42;
+    const rng = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; }; // made-up, repeatable
+    const one = (a, b) => syllables(a).filter((s, i) => s !== syllables(b)[i]).length;
+    for (const word of ['nghĩ', 'sửa', 'Năm', 'bệnh viện', 'sửa chữa', 'dì', 'bố / ba', 'xin lỗi (sorry)', 'trường học']) {
+      const c = spellingChoices(word, rng);
+      ok(c && c.options.length === 4 && new Set(c.options).size === 4, `${word}: 4 different options`);
+      ok(c.options.includes(c.answer) && check(word, c.answer).ok && c.answer === c.answer.toLowerCase(), `${word}: the answer is there, lower case`);
+      for (const o of c.options.filter((x) => x !== c.answer)) {
+        ok(!check(word, o).ok, `${word}: ${o} must not be accepted`);
+        ok(one(o, c.answer) === 1, `${word}: ${o} differs in one syllable`);
+      }
+    }
+    has(spellingChoices('nghĩ', rng).options, 'nghỉ');
+    for (const word of ['mặc dù', 'bác sĩ', 'cuộc sống', 'học tập']) {
+      for (let k = 0; k < 5; k++) {
+        for (const o of spellingChoices(word, rng).options) {
+          for (const s of syllables(o)) {
+            const x = analyze(s);
+            ok(!['p', 't', 'c', 'ch'].includes(x.final) || ['sắc', 'nặng'].includes(x.tone), `${word}: ${o} has an impossible tone on ${s}`);
+          }
+        }
+      }
+    }
+    const sc = spellingChoices('sửa chữa', rng).options;
+    has(sc, 'sữa chữa'); has(sc, 'sửa chửa');
+    ok(spellingChoices('một hai ba bốn năm sáu bảy', rng) === null, 'too long: no choices, typed as usual');
+    ok(spellingChoices('abc123', rng) === null && spellingChoices('', rng) === null, 'unreadable: no choices');
+    seed = 7; const a = spellingChoices('bệnh viện', rng).options.join();
+    seed = 7; ok(spellingChoices('bệnh viện', rng).options.join() === a, 'the same luck gives the same options');
   });
 
   await test('srs: FSRS schedules, previews and keeps a state the backup check accepts', () => {

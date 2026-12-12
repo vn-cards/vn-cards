@@ -3,4 +3,4 @@
 // the phone only fetches new files when the service worker's version changes.
 
 export const APP = 'vn-cards';
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';

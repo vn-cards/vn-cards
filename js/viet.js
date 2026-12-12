@@ -132,6 +132,111 @@ export function check(expected, typed) {
   return { ok: false, target, perSyllable, mistakes, also: '' };
 }
 
+// ---------- look-alike spellings, for "pick the spelling" ----------
+const MARK_OF = Object.fromEntries(Object.entries(TONE_MARKS).map(([mark, tone]) => [tone, mark]));
+const VOWEL = /^[aăâeêioôơuưy]$/;
+const HAS_OWN_MARK = /^[ăâêôơư]$/;
+
+/** Which letter of the vowel part takes the tone mark, for a syllable written without one. */
+function toneSpot(x) {
+  const v = [...x.vowel];
+  for (let i = v.length - 1; i >= 0; i--) if (HAS_OWN_MARK.test(v[i])) return i; // iê → ê, uô → ô, ươ → ơ
+  if (x.final || v.length === 1) return v.length - 1; // toán, hoàn
+  if (v.length === 3) return 1; // khoái, ngoáy
+  return /^(oa|oe|uy)$/.test(x.vowel) ? 1 : 0; // hoà, thuỷ (new style; old style counts too) · mái, mía, múa
+}
+
+/**
+ * The syllable with another tone: retone('nghĩ', 'hỏi') → 'nghỉ'. The mark stays on the letter that carried the old one,
+ * or goes where it belongs. Null if the syllable can't be read. Lower case, NFC.
+ */
+export function retone(syl, tone) {
+  const s = clean(syl);
+  const x = analyze(s);
+  if (!x.ok || !x.vowel || ![...x.vowel].every((c) => VOWEL.test(c)) || !TONES.includes(tone)) return null;
+  const letters = [...s]; // NFC letters, the tone (if any) sitting on one of them
+  const start = x.initial.length;
+  let at = letters.findIndex((c, i) => i >= start && [...c.normalize('NFD')].some((m) => TONE_MARKS[m]));
+  if (at < 0) at = start + toneSpot(x);
+  const bare = (c) => [...c.normalize('NFD')].filter((m) => !TONE_MARKS[m]).join('');
+  return letters.map((c, i) => {
+    const b = bare(c);
+    return (i === at && tone !== 'ngang' ? b + MARK_OF[tone] : b).normalize('NFC');
+  }).join('');
+}
+
+// first letters and endings that many speakers say alike, so they get spelled one for the other
+const INITIAL_SWAPS = [['d', 'gi'], ['d', 'v'], ['s', 'x'], ['ch', 'tr'], ['r', 'gi']];
+const FINAL_SWAPS = [['n', 'ng'], ['t', 'c']];
+
+/** The syllable with a first letter or ending swapped for one that sounds alike: 'giữ' → ['dữ', 'rữ']. */
+export function letterSwaps(syl) {
+  const s = clean(syl);
+  const x = analyze(s);
+  if (!x.ok) return [];
+  const out = [];
+  const first = ini(x); // gì counts as starting with gi
+  const rest = s.slice(first === 'gi' && x.initial === 'g' ? 1 : first.length); // gì → 'ì'
+  for (const [a, b] of INITIAL_SWAPS) {
+    const to = first === a ? b : first === b ? a : null;
+    if (to === null) continue;
+    out.push(to === 'gi' && /^i/.test(rest.normalize('NFD')) ? 'g' + rest : to + rest); // gi before an i is written g: dì → gì
+  }
+  for (const [a, b] of FINAL_SWAPS) {
+    const to = x.final === a ? b : x.final === b ? a : null;
+    if (to !== null) out.push(s.slice(0, s.length - x.final.length) + to);
+  }
+  return [...new Set(out)].filter((t) => t !== s && analyze(t).ok);
+}
+
+function shuffled(list, rng) {
+  const a = list.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+/**
+ * Choices for "pick the spelling": the card's word and up to `count - 1` look-alikes, each one syllable different,
+ * shuffled. Look-alikes first swap hỏi and ngã, then add at most one first-letter or ending swap (d / gi, s / x, n / ng…),
+ * then other tones. A look-alike the checker would accept is never offered. Returns { options, answer } (lower case),
+ * or null when the word can't be read or has fewer than two look-alikes.
+ */
+export function spellingChoices(expected, rng = Math.random, count = 4) {
+  const answer = variants(expected)[0];
+  const syls = syllables(answer);
+  if (!syls.length || syls.length > 6 || !syls.every((s) => analyze(s).ok)) return null;
+  const word = syls.join(' ');
+  const seen = new Set([word]);
+  const partner = [], letters = [], tones = [];
+  const add = (list, i, s) => {
+    if (!s) return;
+    const t = syls.map((y, k) => (k === i ? s : y)).join(' ');
+    if (seen.has(t) || check(expected, t).ok) return;
+    seen.add(t);
+    list.push(t);
+  };
+  syls.forEach((s, i) => {
+    const tone = analyze(s).tone;
+    if (tone === 'hỏi') add(partner, i, retone(s, 'ngã'));
+    if (tone === 'ngã') add(partner, i, retone(s, 'hỏi'));
+  });
+  syls.forEach((s, i) => letterSwaps(s).forEach((l) => add(letters, i, l)));
+  // a syllable ending in p, t, c or ch only ever takes sắc or nặng, so other tones there would be giveaways
+  const STOPPED = ['p', 't', 'c', 'ch'];
+  syls.forEach((s, i) => TONES.filter((t) => !STOPPED.includes(analyze(s).final) || t === 'sắc' || t === 'nặng')
+    .forEach((t) => add(tones, i, retone(s, t))));
+  const want = count - 1;
+  const picks = shuffled(partner, rng).slice(0, want);
+  if (picks.length < want && letters.length) picks.push(shuffled(letters, rng)[0]);
+  for (const t of shuffled(tones, rng)) if (picks.length < want) picks.push(t);
+  for (const l of shuffled(letters, rng)) if (picks.length < want && !picks.includes(l)) picks.push(l);
+  if (picks.length < 2) return null;
+  return { options: shuffled([word, ...picks], rng), answer: word };
+}
+
 /** Words for a mistake code, for the slips summary: 'tone:hỏi/ngã' → 'hỏi ↔ ngã (tone)'. */
 export function codeLabel(code) {
   const fixed = {

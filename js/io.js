@@ -14,7 +14,7 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 export const KINDS = ['spell', 'mean']; // spell: see the meaning, type the Vietnamese · mean: see the Vietnamese, recall the meaning
 const STATE_ID = /^([A-Za-z0-9_-]{1,64}):(spell|mean)$/;
 
-export const SETTING_DEFAULTS = { newPerDay: 10, spell: true, mean: true, sayPrompt: true, sayAnswer: true };
+export const SETTING_DEFAULTS = { newPerDay: 10, spell: true, mean: true, pickFirst: true, sayPrompt: true, sayAnswer: true };
 const SETTING_RANGE = { newPerDay: [0, 100] };
 
 /** Keep only known settings, each with the default's type, numbers inside their range. */

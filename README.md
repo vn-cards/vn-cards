@@ -23,6 +23,7 @@ vn-cards is for people who understand spoken Vietnamese better than they write i
 - A card can list alternatives split by `/` (`cảm ơn / cám ơn`); text in brackets is a note, not part of the answer.
 - After a miss, type the word once correctly to move on: it comes back in about a minute, then on a growing schedule.
 - **Today** counts your slips over the last 7 days by kind (hỏi ↔ ngã, d ↔ gi…), so you can see which ones keep catching you.
+- **New words start with a pick:** the first time a Writing card comes up, you pick its spelling from look-alikes (hỏi and ngã swapped, d / gi, s / x, n / ng, other tones). Right: it comes back in a few minutes to be typed. Wrong: the slip is named and you type the word once. Settings can switch this off.
 - **Meaning cards** (see the Vietnamese, recall the meaning): tap the card to see the meaning, then swipe right for Good or left for Again, or use the buttons. On a computer: Space or Enter shows the meaning, then 1–4 rate it.
 - **Undo last answer** (under the card, or Ctrl+Z / ⌘Z) takes back the answer you just gave: the card's schedule goes back to what it was and the card shows again. One step only.
 
@@ -31,7 +32,7 @@ vn-cards is for people who understand spoken Vietnamese better than they write i
 No build step. Serve the folder over HTTP (`python -m http.server`) and open `index.html`; `index.html?test=1` (on localhost only) runs without the service worker and adds a button that makes every practised card due now. `tests/` runs the tests, locally and on the live site.
 
 - `js/config.js`: the app's name and version. **Every release bumps VERSION there and in `sw.js`.**
-- `js/app.js`: routes and screens · `js/viet.js`: reading Vietnamese spelling and naming each slip · `js/srs.js`: scheduling and the practice session (wraps `vendor/ts-fsrs.js`) · `js/csv.js`: import and export · `js/speak.js`: on-device voice · `js/swipe.js`: tap and swipe on a card · `js/sample.js`: the sample deck · `js/ui.js`: the `h()` element helper, toast, share-or-download · `js/db.js`: IndexedDB stores · `js/io.js`: backup and restore, checking every record read from a file.
+- `js/app.js`: routes and screens · `js/viet.js`: reading Vietnamese spelling, naming each slip, and look-alike spellings for picking · `js/srs.js`: scheduling and the practice session (wraps `vendor/ts-fsrs.js`) · `js/csv.js`: import and export · `js/speak.js`: on-device voice · `js/swipe.js`: tap and swipe on a card · `js/sample.js`: the sample deck · `js/ui.js`: the `h()` element helper, toast, share-or-download · `js/db.js`: IndexedDB stores · `js/io.js`: backup and restore, checking every record read from a file.
 - `tools/check_release.py` runs before every commit (git pre-commit hook): it refuses personal data, outside addresses in the app, a missing or loosened security policy, an app file missing from the offline list, versions out of step, and a module without tests. `tools/make_icons.py` redraws the icons.
 
 **Hosting note.** Browsers treat every GitHub Pages site under one account (`<account>.github.io/...`) as a single site: they share storage and service workers. Host vn-cards on an account, organization or custom domain that serves nothing else, or any other page there could read its data.

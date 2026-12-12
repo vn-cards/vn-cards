@@ -7,7 +7,7 @@ import { db } from './db.js';
 import {
   makeBackup, readBackup, sanitizeSettings, sanitizeCard, SETTING_DEFAULTS, KINDS, MAX_WORD, MAX_MEANING, MAX_TEXT, newId,
 } from './io.js';
-import { check, clean, plain, codeLabel } from './viet.js';
+import { check, clean, plain, codeLabel, spellingChoices } from './viet.js';
 import { AGAIN, HARD, GOOD, EASY, rate, preview, spanWords, buildSession, requeue, freshState, nextDue, slips } from './srs.js';
 import { cardsFromCsv, planImport, toCsv } from './csv.js';
 import { SAMPLE, SAMPLE_TAG } from './sample.js';
@@ -174,6 +174,7 @@ function drawReview() {
     left: h('span', {}),
     label: h('p', { class: 'kind' }),
     prompt: h('div', { class: 'prompt' }),
+    choices: h('div', { class: 'choices' }),
     input,
     feedback: h('div', { class: 'feedback', 'aria-live': 'polite' }),
     buttons: h('div', { class: 'answers' }),
@@ -181,7 +182,7 @@ function drawReview() {
     stamp: h('div', { class: 'stamp', 'aria-hidden': 'true' }),
     undo: h('button', { type: 'button', class: 'linkbtn', hidden: true, onclick: () => undo() }, '↶ Undo last answer'),
   };
-  r.ui.card = h('div', { class: 'card review' }, r.ui.stamp, r.ui.label, r.ui.prompt, r.ui.input, r.ui.feedback, r.ui.buttons, r.ui.tip);
+  r.ui.card = h('div', { class: 'card review' }, r.ui.stamp, r.ui.label, r.ui.prompt, r.ui.choices, r.ui.input, r.ui.feedback, r.ui.buttons, r.ui.tip);
   watchMeaningSwipes(r.ui.card);
   setView(
     h('div', { class: 'top' }, h('h1', { text: 'Practice' }), r.ui.left),
@@ -275,13 +276,17 @@ function show(item) {
   r.phase = 'ask';
   r.typed = '';
   r.mistakes = [];
+  r.choice = null;
   ui.left.textContent = `${r.items.length} left`;
   ui.feedback.replaceChildren();
+  ui.choices.replaceChildren();
   ui.card.classList.toggle('swipeable', item.kind === 'mean');
   ui.tip.textContent = item.kind === 'mean' ? meaningTip('ask') : '';
   ui.undo.hidden = !r.undo;
   const tags = item.card.tags.length ? h('small', { class: 'muted', text: item.card.tags.join(' · ') }) : null;
-  if (item.kind === 'spell') {
+  const choice = item.kind === 'spell' && item.state === null && app.settings.pickFirst ? spellingChoices(item.card.vi) : null;
+  if (choice) showPick(item, choice, tags);
+  else if (item.kind === 'spell') {
     ui.label.textContent = 'Write it in Vietnamese';
     ui.prompt.replaceChildren(h('p', { class: 'en', text: item.card.en || '(no meaning on this card: listen)' }), h('div', { class: 'row' }, hearBtn(item.card.vi), tags));
     ui.input.hidden = false;
@@ -297,6 +302,61 @@ function show(item) {
     ui.input.hidden = true;
     ui.buttons.replaceChildren(h('button', { type: 'button', class: 'primary', onclick: () => reveal() }, 'Show the meaning'));
   }
+}
+
+// ---------- New words: pick the spelling first ----------
+// A Writing card seen for the first time offers its word among look-alikes (hỏi / ngã swapped, d / gi, n / ng…).
+// The right one counts as Good, so the card comes back in a few minutes to be typed; a wrong one names the slip,
+// asks for the word typed once, and counts as Again (like a miss when typing).
+
+function showPick(item, choice, tags) {
+  const r = app.session, ui = r.ui;
+  r.phase = 'pick';
+  r.choice = choice;
+  const keys = !COARSE();
+  ui.label.textContent = 'New word: pick the spelling';
+  ui.prompt.replaceChildren(h('p', { class: 'en', text: item.card.en || '(no meaning on this card: listen)' }), h('div', { class: 'row' }, hearBtn(item.card.vi), tags));
+  ui.choices.replaceChildren(...choice.options.map((o, i) => h('button', { type: 'button', class: 'choice', lang: 'vi', 'data-o': o, onclick: () => pick(o) },
+    keys ? h('small', { text: String(i + 1) }) : null, h('span', { text: o }))));
+  ui.choices.classList.toggle('long', choice.options.some((o) => o.length > 12)); // long phrases: one per row
+  ui.input.hidden = true;
+  ui.buttons.replaceChildren(h('button', { type: 'button', onclick: () => dontKnow() }, 'Don’t know'));
+  ui.tip.textContent = 'You type it when it comes back.' + (keys ? ` Keys: 1–${choice.options.length}.` : '');
+}
+
+/** Grey out the choices and colour the right one (and the one picked, if wrong). */
+function markChoices(picked) {
+  const r = app.session;
+  for (const b of r.ui.choices.querySelectorAll('button')) {
+    const o = b.getAttribute('data-o');
+    b.disabled = true;
+    if (o === r.choice.answer) b.classList.add('is-right');
+    else if (o === picked) b.classList.add('is-wrong');
+  }
+}
+
+function pick(opt) {
+  const r = app.session;
+  if (!r || r.phase !== 'pick') return;
+  const card = r.current.card, ui = r.ui;
+  r.typed = opt;
+  const res = check(card.vi, opt);
+  if (res.ok) { toast(`✓ ${opt}`, 1500); answer(GOOD, []); return; } // on to the next card inside this tap
+  r.phase = 'wrong';
+  r.mistakes = res.mistakes.map((m) => m.code);
+  if (app.settings.sayAnswer) say(card.vi);
+  markChoices(opt);
+  const p = previewNow(r.current);
+  ui.feedback.replaceChildren(
+    h('p', { class: 'bad', text: '✗ Not quite' }),
+    res.mistakes.length ? h('ul', { class: 'mistakes' }, res.mistakes.map((m) => h('li', { lang: 'vi', text: m.text }))) : null,
+    card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null);
+  ui.tip.textContent = '';
+  ui.input.hidden = false;
+  ui.input.value = '';
+  ui.input.placeholder = 'Type it once, correctly';
+  ui.input.focus({ preventScroll: true });
+  ui.buttons.replaceChildren(ratingBtn(AGAIN, 'Again', p[AGAIN], 'primary'));
 }
 
 /** Enter in the answer box does the main thing for the moment. */
@@ -361,8 +421,12 @@ function dontKnow() {
   if (app.settings.sayAnswer) say(card.vi);
   const p = previewNow(r.current);
   ui.feedback.replaceChildren(answerLine(card), h('p', { class: 'hint', text: 'Type it once to fix it in your hands, then press Enter.' }));
+  if (r.choice) markChoices(null);
+  ui.tip.textContent = '';
+  ui.input.hidden = false;
   ui.input.value = '';
   ui.input.placeholder = 'Type it once, correctly';
+  ui.input.focus({ preventScroll: true });
   ui.buttons.replaceChildren(ratingBtn(AGAIN, 'Again', p[AGAIN], 'primary'));
 }
 
@@ -433,7 +497,8 @@ function undo() {
 }
 
 /**
- * Keys on a computer. Meaning cards: Space or Enter shows the meaning, then 1–4 rate it (Enter = Good). Ctrl+Z or ⌘Z
+ * Keys on a computer. Picking a spelling: 1–4. Meaning cards: Space or Enter shows the meaning, then 1–4 rate it
+ * (Enter = Good). Ctrl+Z or ⌘Z
  * takes back the last answer, except while the answer box has text in it (there it undoes typing, as usual).
  */
 function onKey(e) {
@@ -446,6 +511,11 @@ function onKey(e) {
     return;
   }
   if (e.ctrlKey || e.metaKey || inBox || (at && at.closest('button, a'))) return;
+  if (r.phase === 'pick' && /^[1-9]$/.test(e.key)) {
+    const o = r.choice.options[Number(e.key) - 1];
+    if (o) { e.preventDefault(); pick(o); }
+    return;
+  }
   if (!r.current || r.current.kind !== 'mean') return;
   if (r.phase === 'ask' && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); reveal(); }
   else if (r.phase === 'shown' && /^[1-4]$/.test(e.key)) { e.preventDefault(); answer(Number(e.key), []); }
@@ -670,6 +740,7 @@ async function renderSettings() {
       h('h2', { text: 'Practice' }),
       h('label', { class: 'check between', for: 's-new' }, 'New words a day', perDay),
       toggle('spell', 'Writing: see the meaning, type the Vietnamese'),
+      toggle('pickFirst', 'New words: pick the spelling first (from look-alikes), type it when it comes back'),
       toggle('mean', 'Meaning: see the Vietnamese, recall the meaning')),
     h('div', { class: 'card' },
       h('h2', { text: 'Sound' }),
