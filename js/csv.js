@@ -82,7 +82,7 @@ const cell = (v) => {
   return /[",;\t\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 };
 
-/** Cards → CSV text with a header row (opens in a spreadsheet; imports back into chinhta). */
+/** Cards → CSV text with a header row (opens in a spreadsheet; imports back into vn-cards). */
 export function toCsv(cards) {
   const lines = [['vi', 'en', 'note', 'tags'].join(',')];
   for (const c of cards) lines.push([c.vi, c.en, c.note, (c.tags || []).join('; ')].map(cell).join(','));

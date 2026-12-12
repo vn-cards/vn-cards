@@ -1,6 +1,6 @@
 {
-  "name": "chinhta",
-  "short_name": "chinhta",
+  "name": "vn-cards",
+  "short_name": "vn-cards",
   "description": "Vietnamese spelling and vocabulary practice that stays on your phone.",
   "start_url": "./index.html",
   "scope": "./",

@@ -79,7 +79,7 @@ input[type=text] { min-height: 44px; font-size: 16px; } /* 16px or more: iOS won
 .list p { margin: 0; overflow-wrap: anywhere; }
 .list small { color: var(--text-2); }
 
-/* ---------- chinhta ---------- */
+/* ---------- vn-cards ---------- */
 :root { --ok: #4cc27a; --bad: #f07474; }
 @media (prefers-color-scheme: light) { :root { --ok: #17733d; --bad: #b3261e; } }
 a.btn { color: var(--text); text-decoration: none; }

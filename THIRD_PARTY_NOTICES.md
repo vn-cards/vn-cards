@@ -1,6 +1,6 @@
 # Third-party notices
 
-chinhta ships one third-party file. Its licence text is in `LICENSES/`:
+vn-cards ships one third-party file. Its licence text is in `LICENSES/`:
 
 | Files | What | Source | Licence |
 |---|---|---|---|

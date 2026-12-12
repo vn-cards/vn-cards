@@ -398,7 +398,7 @@ async function importCsv(f) {
 async function exportCsv(btn, cards) {
   btn.disabled = true;
   try {
-    const how = await shareOrDownload(`${APP}-cards-${stamp()}.csv`, toCsv(cards), 'text/csv');
+    const how = await shareOrDownload(`${APP}-${stamp()}.csv`, toCsv(cards), 'text/csv');
     if (how !== 'cancelled') toast('Cards exported. (A backup, in Settings, also keeps your practice history.)', 6000);
   } finally { btn.disabled = false; }
 }

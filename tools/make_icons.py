@@ -1,4 +1,4 @@
-"""Draws chinhta's icons with Pillow: "ả ã" (hỏi and ngã, the two tone marks most often mixed up) in white on blue.
+"""Draws vn-cards's icons with Pillow: "ả ã" (hỏi and ngã, the two tone marks most often mixed up) in white on blue.
 iOS takes the icon once, when the app is added to the Home Screen, and changing it later means a new Home Screen copy
 with empty storage: settle the icon before the first add.
 Needs a font with Vietnamese letters (Segoe UI on Windows; DejaVu Sans elsewhere). The PNGs are committed, so the
