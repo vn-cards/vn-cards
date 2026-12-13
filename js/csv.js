@@ -63,18 +63,30 @@ export function cardsFromCsv(text) {
   return { cards, skipped, header };
 }
 
-/** Which incoming cards are new: { add, dupes }. A card is a duplicate if its Vietnamese matches one already here. */
+/**
+ * Which incoming cards are new: { add, dupes, tagged }. A card is a duplicate if its Vietnamese matches one already
+ * here (or one earlier in the same file). A duplicate is not added twice, but it joins the file's lists (its tags):
+ * `tagged` = cards already here whose tags grew, carrying the merged tags. Their meaning, note and practice history
+ * stay as they are.
+ */
 export function planImport(existing, incoming) {
-  const seen = new Set(existing.map((c) => clean(c.vi)));
-  const add = [];
+  const byWord = new Map();
+  for (const c of existing) byWord.set(clean(c.vi), { card: c, tags: c.tags || [], old: true });
+  const fresh = [];
   let dupes = 0;
   for (const c of incoming) {
     const k = clean(c.vi);
-    if (seen.has(k)) { dupes++; continue; }
-    seen.add(k);
-    add.push(c);
+    const hit = byWord.get(k);
+    if (hit) { dupes++; hit.tags = cleanTags([...hit.tags, ...(c.tags || [])]); continue; }
+    const e = { card: c, tags: c.tags || [], old: false };
+    byWord.set(k, e);
+    fresh.push(e);
   }
-  return { add, dupes };
+  const add = fresh.map((e) => ({ ...e.card, tags: e.tags }));
+  const tagged = [...byWord.values()]
+    .filter((e) => e.old && e.tags.length > (e.card.tags || []).length)
+    .map((e) => ({ ...e.card, tags: e.tags }));
+  return { add, dupes, tagged };
 }
 
 // A spreadsheet runs a cell that starts with = + - or @ (or a tab or line break before one) as a formula, even inside

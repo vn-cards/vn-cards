@@ -27,7 +27,7 @@ vn-cards is for people who understand spoken Vietnamese better than they write i
 - **Meaning cards** (see the Vietnamese, recall the meaning): tap the card to see the meaning, then swipe right for Good or left for Again, or use the buttons. On a computer: Space or Enter shows the meaning, then 1–4 rate it.
 - **Undo last answer** (under the card, or Ctrl+Z / ⌘Z) takes back the answer you just gave: the card's schedule goes back to what it was and the card shows again. One step only.
 - **Light or dark:** follows the phone by default; Settings → Display can keep it Light or Dark.
-- **Lists are tags.** A card's tags (from the CSV's tags or Section column, or typed on the card) are its lists. **Today → New words from** picks the list new words come from; words already started keep coming back when due, whatever their list. The Cards search finds a list by its tag.
+- **Lists are tags.** A card's tags (from the CSV's tags or Section column, or typed on the card) are its lists. **Today → New words from** picks the list new words come from; words already started keep coming back when due, whatever their list. The Cards search finds a list by its tag. **Importing a list** adds its new words, and a word you already have joins the list too (it gets the file's tags; its meaning, note and practice stay as they are).
 
 ## Development
 

@@ -605,7 +605,7 @@ async function renderCards() {
         h('label', { class: 'btn file' }, 'Import CSV…', file),
         cards.length ? h('button', { type: 'button', onclick: (e) => exportCsv(e.currentTarget, cards) }, 'Export CSV') : null,
         hasSample ? null : h('button', { type: 'button', onclick: (e) => loadSample(e.currentTarget) }, 'Add sample words')),
-      h('p', { class: 'hint', text: 'CSV columns: vi, en, note, tags (a header row with those names, or Vietnamese / English / Notes / Section). Words already here are skipped.' })),
+      h('p', { class: 'hint', text: 'CSV columns: vi, en, note, tags (a header row with those names, or Vietnamese / English / Notes / Section). A word already here isn’t added twice; it joins the file’s lists (its tags).' })),
     cards.length ? q : null,
     list,
     more,
@@ -616,17 +616,38 @@ async function importCsv(f) {
   if (f.size > 5 * 1024 * 1024) { toast('That file is larger than 5 MB: too big for a word list.'); return; }
   const { cards: incoming, skipped, header } = cardsFromCsv(await f.text());
   const existing = await db.all('cards');
-  const { add, dupes } = planImport(existing, incoming);
-  const extra = [dupes ? `${dupes} already here` : '', skipped ? `${skipped} unreadable` : ''].filter(Boolean).join(', ');
-  if (!add.length) { toast(`Nothing new to add${extra ? ` (${extra})` : ''}.`, 6000); return; }
+  const { add, dupes, tagged } = planImport(existing, incoming);
+  if (!add.length && !tagged.length) {
+    const extra = [dupes ? `${dupes} already here` : '', skipped ? `${skipped} unreadable` : ''].filter(Boolean).join(', ');
+    toast(`Nothing new to add${extra ? ` (${extra})` : ''}.`, 6000);
+    return;
+  }
+  const names = joinedNames(existing, tagged);
+  const joins = tagged.length === 1 ? 'joins' : 'join';
+  const say = [
+    add.length ? `Add ${plural(add.length, 'card')}.` : 'No new words.',
+    dupes ? `Already here: ${plural(dupes, 'word')}, not added twice.` : '',
+    tagged.length ? `${tagged.length} of them ${joins} ${names}; their meaning, note and practice stay as they are.` : '',
+    skipped ? `Left out: ${skipped} unreadable.` : '',
+  ].filter(Boolean).join(' ');
   const how = header ? '' : '\n\nNo header row found, so the columns were read as: Vietnamese, meaning, note, tags.';
-  if (!confirm(`Add ${plural(add.length, 'card')}?${extra ? ` Left out: ${extra}.` : ''}${how}`)) return;
+  if (!confirm(`${say}${how}\n\nGo ahead?`)) return;
   const now = Date.now(), order = maxOrder(existing) + 1;
   const recs = add.map((c, i) => sanitizeCard({ ...c, id: newId(now), added: now, order: order + i, source: 'import' })).filter(Boolean);
-  await db.batch(recs.map((r) => ({ store: 'cards', put: r })));
+  const upd = tagged.map((c) => sanitizeCard(c)).filter(Boolean);
+  await db.batch([...recs, ...upd].map((r) => ({ store: 'cards', put: r })));
   requestPersist();
-  toast(`Added ${plural(recs.length, 'card')}.`);
+  toast([recs.length ? `Added ${plural(recs.length, 'card')}.` : '', upd.length ? `${plural(upd.length, 'word')} already here joined ${names}.` : ''].filter(Boolean).join(' '), 6000);
   route();
+}
+
+/** The lists that words already here joined on import, for a message: “A”, “B” and 2 more. */
+function joinedNames(existing, tagged) {
+  const before = new Map(existing.map((c) => [c.id, c.tags || []]));
+  const names = [...new Set(tagged.flatMap((c) => c.tags.filter((t) => !(before.get(c.id) || []).includes(t))))];
+  const q = names.slice(0, 3).map((t) => `“${t}”`);
+  if (names.length > 3) return `${q.join(', ')} and ${names.length - 3} more`;
+  return q.length > 1 ? `${q.slice(0, -1).join(', ')} and ${q.at(-1)}` : (q[0] || '');
 }
 
 async function exportCsv(btn, cards) {

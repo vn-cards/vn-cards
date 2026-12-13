@@ -219,6 +219,27 @@ async function run() {
     ok(!b.header && b.cards.length === 2 && b.cards[0].vi === 'xin chào', 'no header: columns in order');
     const plan = planImport([{ vi: 'Phở' }], [{ vi: 'phở' }, { vi: 'bún' }, { vi: 'bún ' }]);
     ok(plan.add.length === 1 && plan.dupes === 2, 'duplicates skipped (case, spaces)');
+    // A word already here joins the file's lists; meaning, note and id stay; a repeat in the file adds its tags too.
+    const mine = [
+      { id: 'a', vi: 'bác sĩ', en: 'doctor (mine)', note: 'n', tags: ['Health'] },
+      { id: 'b', vi: 'cảm ơn', en: 'thanks', note: '', tags: ['Top 1000'] },
+      { id: 'c', vi: 'phở', en: 'noodle soup', note: '', tags: [] },
+    ];
+    const file = [
+      { vi: 'Bác sĩ', en: 'doctor', note: '', tags: ['Top 1000'] },
+      { vi: 'cảm ơn', en: 'thank you', note: '', tags: ['Top 1000'] },
+      { vi: 'nhà', en: 'house', note: '', tags: ['Top 1000'] },
+      { vi: 'nhà ', en: 'home', note: '', tags: ['Home'] },
+      { vi: 'phở', en: '', note: '', tags: [] },
+    ];
+    const p2 = planImport(mine, file);
+    ok(p2.add.length === 1 && p2.add[0].vi === 'nhà' && p2.add[0].en === 'house' && p2.add[0].tags.join() === 'Top 1000,Home', 'new word keeps the first row, gets every row’s tags ' + JSON.stringify(p2.add));
+    ok(p2.dupes === 4, 'dupes counted ' + p2.dupes);
+    ok(p2.tagged.length === 1 && p2.tagged[0].id === 'a' && p2.tagged[0].en === 'doctor (mine)' && p2.tagged[0].note === 'n'
+      && p2.tagged[0].tags.join() === 'Health,Top 1000', 'only a card whose tags grew is updated, and only its tags ' + JSON.stringify(p2.tagged));
+    ok(mine[0].tags.join() === 'Health', 'the cards passed in are not changed');
+    const full = [{ id: 'f', vi: 'một', tags: Array.from({ length: 20 }, (_, i) => `t${i}`) }];
+    ok(planImport(full, [{ vi: 'một', tags: ['Top 1000'] }]).tagged.length === 0, 'a card with 20 tags already gets no more');
     const cards = [{ vi: 'bánh mì', en: 'bread, sandwich', note: 'say "mì"', tags: ['food', 'street'] }];
     const back = cardsFromCsv(toCsv(cards)).cards[0];
     ok(back.vi === 'bánh mì' && back.en === 'bread, sandwich' && back.note === 'say "mì"' && back.tags.join() === 'food,street', 'export → import ' + JSON.stringify(back));
