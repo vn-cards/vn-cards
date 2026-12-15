@@ -70,12 +70,14 @@ export function cardsFromCsv(text) {
  * stay as they are.
  */
 export function planImport(existing, incoming) {
+  // a word that is only punctuation cleans to '', so it matches on its own text instead (else "?!" would match "…")
+  const key = (vi) => clean(vi) || vi;
   const byWord = new Map();
-  for (const c of existing) byWord.set(clean(c.vi), { card: c, tags: c.tags || [], old: true });
+  for (const c of existing) byWord.set(key(c.vi), { card: c, tags: c.tags || [], old: true });
   const fresh = [];
   let dupes = 0;
   for (const c of incoming) {
-    const k = clean(c.vi);
+    const k = key(c.vi);
     const hit = byWord.get(k);
     if (hit) { dupes++; hit.tags = cleanTags([...hit.tags, ...(c.tags || [])]); continue; }
     const e = { card: c, tags: c.tags || [], old: false };

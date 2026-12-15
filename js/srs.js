@@ -4,6 +4,8 @@
 import { fsrs, generatorParameters, createEmptyCard } from '../vendor/ts-fsrs.js';
 import { KINDS } from './io.js';
 
+const VI_ORDER = new Intl.Collator('vi'); // one collator: far faster than localeCompare per pair on a long list
+
 export const AGAIN = 1, HARD = 2, GOOD = 3, EASY = 4;
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 export const ROLLOVER_HOUR = 3; // a new day starts at 3 am, so a late evening still counts as the same day
@@ -35,13 +37,23 @@ export function freshState(cardId, kind, now) { return toStored(createEmptyCard(
 
 /** Answer an item: 1 again · 2 hard · 3 good · 4 easy. Returns the new state to save. */
 export function rate(stored, rating, now) {
-  const { card } = scheduler.next(toCard(stored, now), new Date(now), rating);
+  const { card } = scheduler.next(usable(stored, now), new Date(now), rating);
   return toStored(card, stored.card, stored.kind, stored.introduced);
+}
+
+/**
+ * The scheduler throws on a memory state it can't use (the backup check keeps these out; this covers any stored
+ * before it did). Such an item starts over as new instead of sticking at the front of practice.
+ */
+function usable(stored, now) {
+  const c = toCard(stored, now);
+  const ok = (c.stability === 0 && c.difficulty === 0) || (c.stability >= 0.001 && c.difficulty >= 1 && c.difficulty <= 10);
+  return ok ? c : createEmptyCard(new Date(now));
 }
 
 /** How long until the item comes back for each answer: { 1: ms, 2: ms, 3: ms, 4: ms }. */
 export function preview(stored, now) {
-  const r = scheduler.repeat(toCard(stored, now), new Date(now));
+  const r = scheduler.repeat(usable(stored, now), new Date(now));
   return { 1: +r[1].card.due - now, 2: +r[2].card.due - now, 3: +r[3].card.due - now, 4: +r[4].card.due - now };
 }
 
@@ -83,7 +95,7 @@ export function lists(cards, states, settings) {
       byTag.set(t, e);
     }
   }
-  return [...byTag.values()].sort((a, b) => a.tag.localeCompare(b.tag, 'vi'));
+  return [...byTag.values()].sort((a, b) => VI_ORDER.compare(a.tag, b.tag));
 }
 
 /**

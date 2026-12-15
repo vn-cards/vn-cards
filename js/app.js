@@ -7,7 +7,7 @@ import { APP, VERSION } from './config.js';
 import { h, view, setView, toast, stamp, shareOrDownload } from './ui.js';
 import { db } from './db.js';
 import {
-  makeBackup, readBackup, sanitizeSettings, sanitizeCard, SETTING_DEFAULTS, KINDS, MAX_WORD, MAX_MEANING, MAX_TEXT, newId,
+  makeBackup, readBackup, sanitizeSettings, sanitizeCard, SETTING_DEFAULTS, KINDS, MAX_WORD, MAX_MEANING, MAX_TEXT, newId, wellFormed,
 } from './io.js';
 import { check, clean, plain, codeLabel, spellingChoices } from './viet.js';
 import { AGAIN, HARD, GOOD, EASY, rate, preview, spanWords, buildSession, requeue, freshState, nextDue, slips, lists } from './srs.js';
@@ -60,7 +60,9 @@ const maxOrder = (cards) => cards.reduce((m, c) => Math.max(m, c.order), 0);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const kindsOn = () => KINDS.filter((k) => app.settings[k]);
 const setName = (tag) => tag || 'All words';
-const setHash = (name, tag) => `#${name}` + (tag ? '/' + encodeURIComponent(tag) : '');
+// wellFormed: a tag stored before 0.5.0 could hold half an emoji, which encodeURIComponent throws on
+const setHash = (name, tag) => `#${name}` + (tag ? '/' + encodeURIComponent(wellFormed(tag)) : '');
+const MAX_LISTS = 200; // sets and list choices shown at once (a crafted file could carry millions)
 
 // ---------- routes ----------
 const routes = {
@@ -135,13 +137,21 @@ async function renderSets() {
       h('p', { class: 'muted', text: s.items.length ? `${s.due} due · ${s.newCards} new` : 'All done for now.' })),
     s.items.length ? h('button', { type: 'button', class: 'primary', onclick: startSession }, `Start · ${s.items.length}`)
       : h('a', { class: 'btn', href: '#today' }, 'Open'));
-  const list = h('ul', { class: 'list sets' }, studySets(data.cards, data.states, app.settings).map((st) => h('li', {},
+  const sets = studySets(data.cards, data.states, app.settings);
+  const list = h('ul', { class: 'list sets' }, sets.slice(0, MAX_LISTS).map((st) => h('li', {},
     h('a', { class: 'grow setlink', href: setHash('set', st.tag) },
       h('div', { class: 'row between' }, h('p', { class: 'w', text: setName(st.tag) }), h('small', { text: plural(st.words, 'word') })),
       progressBar(st),
       h('small', { text: countsWords(st) })))));
   setView(top, today, list,
+    sets.length > MAX_LISTS ? h('p', { class: 'hint', text: `Showing ${MAX_LISTS} of ${sets.length} sets.` }) : null,
     h('p', { class: 'hint', text: 'A set is a list: a tag on your cards. Add words or import a list on the Cards tab.' }));
+}
+
+/** A set with no words: its cards were deleted or re-tagged, or the link was made up. */
+function noSuchSet(tag) {
+  setView(h('a', { class: 'back', href: '#sets' }, '‹ Sets'), h('h1', { text: setName(tag) }),
+    h('p', { class: 'muted', text: 'No words in this set. A set is a tag on your cards: add it to a card, or import a list, on the Cards tab.' }));
 }
 
 /** One set: its progress, Flashcards and Learn, and its words. tag '' = all words. */
@@ -149,12 +159,8 @@ async function renderSet(tag = '') {
   const data = await loadAll();
   const cards = setCards(data.cards, tag);
   const stateById = new Map(data.states.map((s) => [s.id, s]));
+  if (!cards.length) { noSuchSet(tag); return; }
   const back = h('a', { class: 'back', href: '#sets' }, '‹ Sets');
-  if (!cards.length) {
-    setView(back, h('h1', { text: setName(tag) }),
-      h('p', { class: 'muted', text: 'No words in this set. A set is a tag on your cards: add it to a card, or import a list, on the Cards tab.' }));
-    return;
-  }
   app.pendingLearn = { tag, cards, all: data.cards, stateById };
   const kinds = kindsOn();
   const p = progress(cards, stateById, kinds);
@@ -367,7 +373,9 @@ async function renderLearn(tag = '') {
   const r = app.session;
   if (!r || r.mode !== 'learn' || r.tag !== tag) {
     const data = await loadAll();
-    app.session = learnSession(tag, setCards(data.cards, tag), data.cards, new Map(data.states.map((s) => [s.id, s])), 1);
+    const cards = setCards(data.cards, tag);
+    if (!cards.length) { app.session = null; noSuchSet(tag); return; } // not "Set mastered"
+    app.session = learnSession(tag, cards, data.cards, new Map(data.states.map((s) => [s.id, s])), 1);
   }
   drawReview();
 }
@@ -437,11 +445,18 @@ async function renderToday() {
   );
 }
 
+/** The first MAX_LISTS lists, plus the chosen one if it's further down. */
+function shownLists(ls, current) {
+  const shown = ls.slice(0, MAX_LISTS);
+  const cur = current && !shown.some((l) => l.tag === current) ? ls.find((l) => l.tag === current) : null;
+  return cur ? [...shown, cur] : shown;
+}
+
 /** "New words from": all lists, or one (a tag). Words already started come back when due, whatever their list. */
 function newFromPicker(ls, current) {
   const sel = h('select', { id: 't-from' },
     h('option', { value: '', selected: !current }, 'All lists'),
-    ls.map((l) => h('option', { value: l.tag, selected: l.tag === current }, `${l.tag} · ${l.waiting} not started`)));
+    shownLists(ls, current).map((l) => h('option', { value: l.tag, selected: l.tag === current }, `${l.tag} · ${l.waiting} not started`)));
   sel.addEventListener('change', async () => {
     app.settings.newFrom = sel.value;
     app.settings = sanitizeSettings(app.settings);

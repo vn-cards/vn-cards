@@ -55,14 +55,36 @@ function sanitizeKv(pair) {
 const isTime = (v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= MAX_MS;
 const isNum = (v, lo, hi) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
 const isInt = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
-const text = (v, max) => (typeof v === 'string' ? v.normalize('NFC').trim().slice(0, max) : '');
+/**
+ * Drop any lone half of a surrogate pair: a cut through an emoji leaves one, and a file can carry one. encodeURIComponent
+ * throws on them, so a tag with one would break every link to its set.
+ */
+export function wellFormed(s) {
+  if (!/[\uD800-\uDFFF]/.test(s)) return s;
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const d = s.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) { out += s[i] + s[i + 1]; i++; }
+    } else if (c < 0xdc00 || c > 0xdfff) out += s[i];
+  }
+  return out;
+}
+
+// cut, then trim again, so a cut never leaves a space at the end (and checking twice gives the same text)
+const text = (v, max) => (typeof v === 'string' ? wellFormed(v.normalize('NFC').trim().slice(0, max)).trim() : '');
+
+// in a tag: control characters become spaces; direction marks (which can reorder text on screen) go
+const CONTROLS = /[\u0000-\u001f\u007f-\u009f]/g;
+const BIDI = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
 /** Tags: short words, no duplicates, at most 20. */
 export function cleanTags(v) {
   const list = Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[,;]/) : [];
   const out = [];
   for (const t of list) {
-    const s = text(t, 40).replace(/\s+/g, ' ');
+    const s = text(typeof t === 'string' ? t.replace(BIDI, '').replace(CONTROLS, ' ') : t, 40).replace(/\s+/g, ' ');
     if (s && !out.includes(s)) out.push(s);
     if (out.length >= 20) break;
   }
@@ -87,6 +109,8 @@ export function sanitizeState(r) {
   if (!m || r.card !== m[1] || r.kind !== m[2]) return null;
   if (!isTime(r.due) || !isTime(r.introduced) || !isInt(r.state, 0, 3) || !isInt(r.reps, 0, 1e6) || !isInt(r.lapses, 0, 1e6)) return null;
   if (!isNum(r.stability, 0, 1e6) || !isNum(r.difficulty, 0, 20) || !isNum(r.elapsed_days, 0, 1e6) || !isNum(r.scheduled_days, 0, 1e6)) return null;
+  // the scheduler refuses (throws on the next answer) any memory outside these, except both 0 = never reviewed
+  if (!((r.stability === 0 && r.difficulty === 0) || (r.stability >= 0.001 && r.difficulty >= 1 && r.difficulty <= 10))) return null;
   if (!isInt(r.learning_steps, 0, 100) || !(r.last_review === null || isTime(r.last_review))) return null;
   return {
     id: r.id, card: r.card, kind: r.kind, due: r.due, stability: r.stability, difficulty: r.difficulty,

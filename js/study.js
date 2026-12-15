@@ -6,6 +6,8 @@
 
 import { KINDS } from './io.js';
 
+const VI_ORDER = new Intl.Collator('vi'); // one collator: far faster than localeCompare per pair on a long list
+
 export const REVIEW = 2; // FSRS's state for an item past its learning steps (ts-fsrs State.Review); 0 new, 1 learning, 3 relearning
 export const ROUND = 7; // words in a Learn round
 
@@ -49,7 +51,7 @@ export function studySets(cards, states, settings) {
       byTag.set(t, e);
     }
   }
-  return [all, ...[...byTag.values()].sort((a, b) => a.tag.localeCompare(b.tag, 'vi'))];
+  return [all, ...[...byTag.values()].sort((a, b) => VI_ORDER.compare(a.tag, b.tag))];
 }
 
 /** The cards in a set ('' = all words), in deck order. */

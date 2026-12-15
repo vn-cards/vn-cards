@@ -5,7 +5,7 @@
 import { APP, VERSION } from '../js/config.js';
 import { h } from '../js/ui.js';
 import { makeDb, STORES } from '../js/db.js';
-import { makeBackup, readBackup, SANITIZE, BACKUP_KIND, BACKUP_FORMAT, sanitizeSettings, sanitizeCard, sanitizeState, sanitizeLog, cleanTags } from '../js/io.js';
+import { makeBackup, readBackup, SANITIZE, BACKUP_KIND, BACKUP_FORMAT, sanitizeSettings, sanitizeCard, sanitizeState, sanitizeLog, cleanTags, wellFormed } from '../js/io.js';
 import { check, analyze, syllables, plain, variants, sameSpelling, codeLabel, retone, letterSwaps, spellingChoices } from '../js/viet.js';
 import { AGAIN, HARD, GOOD, EASY, freshState, rate, preview, spanWords, dayStart, buildSession, requeue, slips, nextDue, lists } from '../js/srs.js';
 import { parseCsv, cardsFromCsv, planImport, toCsv } from '../js/csv.js';
@@ -497,6 +497,38 @@ async function run() {
     ok(f.know.length + f.still.length === 4 && flashKeepGoing(f).order.length === 1, 'every card is in one pile at the end');
     ok(sanitizeSettings({ flashFront: 'en', flashShuffle: true }).flashFront === 'en' && sanitizeSettings({ flashFront: 'fr' }).flashFront === 'vi'
       && sanitizeSettings({ flashShuffle: 'yes' }).flashShuffle === false, 'Flashcards settings: front side from its list, shuffle a yes/no');
+  });
+
+  await test('review 0.5.0: hostile tags, memory states and punctuation-only words are made safe', () => {
+    const ch = (n) => String.fromCharCode(n);
+    // a cut through an emoji, or a lone half from a file, never reaches a link
+    const cut = cleanTags(['a'.repeat(39) + '\u{1F600}', ch(0xd800) + 'x', 'y' + ch(0xdc00)]);
+    ok(cut.join('|') === 'a'.repeat(39) + '|x|y', 'lone halves dropped: ' + cut.map((t) => t.length).join(','));
+    ok(cut.every((t) => { try { encodeURIComponent(t); return true; } catch { return false; } }), 'every tag can go in a link');
+    ok(cleanTags(['ok' + '\u{1F600}']).join('') === 'ok' + '\u{1F600}', 'a whole emoji is kept');
+    ok(wellFormed('a' + ch(0xd83d)) === 'a' && wellFormed('plain') === 'plain', 'wellFormed');
+    // direction marks go, control characters become spaces, a cut never ends in a space
+    const ctl = cleanTags(['a' + ch(0x202e) + 'b', 'x' + ch(10) + 'y', 'p' + ch(9) + ch(0) + 'q', ch(0x2066) + 'z' + ch(0x2069)]);
+    ok(ctl.join('|') === 'ab|x y|p q|z', 'controls: ' + JSON.stringify(ctl));
+    const long = cleanTags(['a'.repeat(39) + ' b']);
+    ok(long[0] === 'a'.repeat(39), 'no space left at the end of a cut tag');
+    const nasty = ['a'.repeat(39) + ' b', ' x ' + ch(0x202e), 'a'.repeat(39) + '\u{1F600}', 'tab' + ch(9) + 'x'];
+    ok(cleanTags(cleanTags(nasty)).join('|') === cleanTags(nasty).join('|'), 'checking twice gives the same tags');
+    // a memory state the scheduler would refuse doesn't come in from a backup, and one already stored can't jam practice
+    const base = rate(rate(freshState('c1', 'spell', T0 - 9 * DAY), GOOD, T0 - 9 * DAY), GOOD, T0 - 8 * DAY);
+    ok(sanitizeState(base) && sanitizeState(freshState('c1', 'spell', T0)), 'real states still restore');
+    for (const bad of [{ difficulty: 0.5 }, { stability: 0.0005 }, { stability: 0, difficulty: 5 }, { difficulty: 11 }, { stability: 3, difficulty: 0 }]) {
+      const s = { ...base, ...bad };
+      ok(!sanitizeState(s), 'a backup can\'t bring in ' + JSON.stringify(bad));
+      let n = null, p = null;
+      try { n = rate(s, GOOD, T0); p = preview(s, T0); } catch (e) { ok(false, 'stored ' + JSON.stringify(bad) + ' throws: ' + e.message); continue; }
+      ok(n.due > T0 && Number.isFinite(n.due) && sanitizeState(n), 'answering it starts it over: ' + JSON.stringify(bad));
+      ok([AGAIN, HARD, GOOD, EASY].every((r) => Number.isFinite(p[r]) && p[r] > 0), 'its previews are times');
+    }
+    // a word that is only punctuation matches only the same text
+    const here = [{ id: 'p1', vi: '…', en: '', note: '', tags: ['Old'], added: T0, order: 0, source: 'test' }];
+    const plan = planImport(here, [{ vi: '?!', en: '', note: '', tags: ['New'] }, { vi: '…', en: '', note: '', tags: ['New'] }]);
+    ok(plan.add.length === 1 && plan.add[0].vi === '?!' && plan.dupes === 1 && plan.tagged.length === 1 && plan.tagged[0].tags.join('|') === 'Old|New', 'punctuation-only words: ' + JSON.stringify(plan));
   });
 
   await test('release: the service worker caches this version, and every file it lists is served', async () => {
