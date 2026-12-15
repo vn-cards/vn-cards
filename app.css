@@ -199,6 +199,7 @@ h2.section { margin: 20px 0 0; }
 .tile small { color: var(--text-2); }
 .tile:not(:disabled):hover { border-color: var(--accent); }
 .modes select { max-width: 60%; }
+.list-end { height: 1px; } /* when it nears the screen, the next 100 rows are drawn */
 .modes .hint { margin: 6px 0 0; }
 
 /* ---------- Flashcards ---------- */

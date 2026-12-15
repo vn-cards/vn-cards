@@ -25,6 +25,7 @@ Each list of words is a **set** you can study three ways: **Flashcards** (flip a
 - **Flashcards:** tap to flip, then swipe right for **Know** or left for **Still learning** (or use the buttons; on a computer Space flips, → and ← sort, Ctrl+Z / ⌘Z undoes). At the end, **Keep going** goes round the Still learning pile again. Choose which side shows first and whether to shuffle. Flashcards never change your schedule.
 - **Learn:** rounds of 7 words. A new word starts as a pick (its spelling from look-alikes, or its meaning from four), then comes back to be typed. Two right answers in a row master it. Learn saves every answer to the schedule, so its words come back in Today when they're due, and new words it starts count toward the day's new-word limit.
 - **Today** stays as before: the cards due now plus a few new ones, from the list you pick.
+- **Long lists** (the Cards tab, a set's words) show 100 words, then load the next 100 as you scroll. Open a word from one, save or delete it, and you're back in the same list at the same place.
 
 ## How checking works
 

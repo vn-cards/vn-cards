@@ -33,6 +33,11 @@ const app = {
   pendingLearn: null, // a set's cards and states, worked out when the set is drawn, so Learn can start inside the tap
   flash: null, // the Flashcards pass under way: { tag, f (study.js), flipped }; kept while the app is open
   cardQuery: '',
+  listMem: new Map(), // per page with a long list (Cards, a set): { shown, y, ul }, kept while the app is open
+  listOnScreen: null, // the memory of the long list on screen now
+  listWatch: null, // its IntersectionObserver
+  here: null, // the list page on screen (Cards or a set), so a card opened from it returns there
+  backTo: { hash: '#cards', name: 'Cards' }, // where saving or deleting a card goes back to
 };
 
 async function loadSettings() { app.settings = sanitizeSettings(await db.getKv('settings', null)); applyTheme(); }
@@ -78,9 +83,12 @@ function markTab(name) {
   });
 }
 
-/** After a page is drawn: a new page starts at the top; focus its main field if it has one, else the page. */
+/** After a page is drawn: a new page starts at the top (a long list where you left it); focus its main field if it has one, else the page. */
 function settle() {
-  if (location.hash !== app.lastRoute) view().scrollTop = 0;
+  if (location.hash !== app.lastRoute) {
+    const m = app.listOnScreen;
+    view().scrollTop = m && m.ul.isConnected ? m.y : 0; // a long list comes back where you left it
+  }
   app.lastRoute = location.hash;
   const want = view().querySelector('[data-autofocus]:not([hidden])');
   (want || view()).focus({ preventScroll: true });
@@ -90,6 +98,10 @@ async function route() {
   const [name, arg] = (location.hash.slice(1) || 'sets').split('/');
   const key = Object.hasOwn(routes, name) ? name : 'sets';
   if (key !== 'review' && key !== 'learn') app.session = null; // leaving practice ends it; Today works out what's left
+  const m = app.listOnScreen;
+  if (m && m.ul.isConnected) m.y = view().scrollTop; // where you were, even if no scroll event has come yet
+  if (key === 'card' && app.here) app.backTo = app.here; // a card opened from Cards or a set goes back there
+  app.here = null;
   markTab(key);
   try {
     await routes[key](arg ? decodeURIComponent(arg) : undefined);
@@ -98,6 +110,53 @@ async function route() {
   }
   settle();
 }
+
+// ---------- long lists: drawn a page at a time as you scroll ----------
+const PAGE = 100;
+
+/**
+ * A list that draws PAGE rows, then the next PAGE each time you scroll near its end, so a deck of thousands opens as
+ * fast as a small one: only what you reach is drawn. `key` names the page; its memory lasts while the app is open, so
+ * coming back (say, after editing a card) draws as far as you'd got and settle() puts you back where you were.
+ * Returns { els: the list, its note and an end marker; show(items, fresh) }. fresh = a new search: start from PAGE.
+ */
+function growingList(key, cls, row, noteFor) {
+  const mem = app.listMem.get(key) || { shown: PAGE, y: 0 };
+  app.listMem.set(key, mem);
+  const ul = h('ul', { class: 'list ' + cls });
+  const note = h('p', { class: 'hint' });
+  const end = h('div', { class: 'list-end' });
+  mem.ul = ul;
+  app.listOnScreen = mem;
+  let items = [], n = 0;
+  const grow = (upTo) => {
+    const next = items.slice(n, upTo);
+    if (next.length) ul.append(...next.map(row));
+    n += next.length;
+    mem.shown = Math.max(PAGE, n);
+    note.textContent = noteFor(n, items.length);
+  };
+  if (app.listWatch) app.listWatch.disconnect();
+  const watch = new IntersectionObserver((seen) => {
+    if (!seen.some((e) => e.isIntersecting) || n >= items.length) return;
+    grow(n + PAGE);
+    look(); // the end may still be in reach
+  }, { root: view(), rootMargin: '0px 0px 600px 0px' });
+  const look = () => { watch.unobserve(end); watch.observe(end); }; // observing afresh reports where the end is now
+  app.listWatch = watch;
+  watch.observe(end);
+  return {
+    els: [ul, note, end],
+    show(list, fresh) {
+      items = list; n = 0;
+      ul.replaceChildren();
+      grow(fresh ? PAGE : mem.shown);
+      look();
+    },
+  };
+}
+
+const shownOf = (n, total) => (n < total ? `Showing ${n} of ${total}. More load as you scroll.` : '');
 
 // ---------- Sets (home) ----------
 const STATUS_WORDS = { new: 'not started', learning: 'learning', mastered: 'mastered' };
@@ -175,14 +234,16 @@ async function renderSet(tag = '') {
   const fl = app.flash;
   const resume = fl && fl.tag === tag && fl.f.i > 0 && !flashDone(fl.f);
 
-  const words = h('ul', { class: 'list cards' }, cards.slice(0, 100).map((c) => {
+  const words = growingList('set/' + tag, 'cards', (c) => {
     const st = wordStatus(c, stateById, kinds);
     return h('li', {},
       h('a', { class: 'grow cardlink', href: '#card/' + encodeURIComponent(c.id) },
         h('p', { class: 'w', lang: 'vi', text: c.vi }),
         c.en ? h('small', { text: c.en }) : null),
       h('small', { class: 'pill st-' + st, text: STATUS_WORDS[st] }));
-  }));
+  }, shownOf);
+  words.show(cards, false);
+  app.here = { hash: location.hash, name: setName(tag) };
 
   // the two modes up top, like big buttons; their options and what each one does below
   const tile = (title, sub, onclick, disabled) => h('button', { type: 'button', class: 'tile', onclick, disabled },
@@ -202,8 +263,7 @@ async function renderSet(tag = '') {
       h('p', { class: 'hint', text: 'Flashcards: flip each card, then sort it into Know or Still learning. They never change your schedule.' }),
       h('p', { class: 'hint', text: `Learn: rounds of ${ROUND} words. Pick the answer first, then type it; two right in a row each way masters a word. Learn saves your answers, so mastered words come back in Today when they’re due.` })),
     h('h2', { class: 'section', text: 'Words' }),
-    words,
-    cards.length > 100 ? h('p', { class: 'hint', text: `Showing 100 of ${cards.length}. The Cards tab searches them all.` }) : null,
+    words.els,
   );
 }
 
@@ -976,21 +1036,20 @@ async function renderCards() {
   const started = new Set(states.map((s) => s.card));
   const q = h('input', { type: 'search', id: 'q', placeholder: 'Search (marks optional)', 'aria-label': 'Search cards', autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
   q.value = app.cardQuery;
-  const list = h('ul', { class: 'list cards' });
-  const more = h('p', { class: 'hint' });
-  const draw = () => {
+  const list = growingList('cards', 'cards', (c) => h('li', {},
+    h('a', { class: 'grow cardlink', href: '#card/' + encodeURIComponent(c.id) },
+      h('p', { class: 'w', lang: 'vi', text: c.vi }),
+      h('small', { text: [c.en, c.tags.join(', ')].filter(Boolean).join(' · ') })),
+    started.has(c.id) ? null : h('small', { class: 'pill', text: 'new' })),
+  (n, total) => (n < total ? shownOf(n, total) : plain(q.value) ? `${total} found.` : ''));
+  const draw = (fresh) => {
     app.cardQuery = q.value;
     const k = plain(q.value);
-    const hits = k ? cards.filter((c) => plain(c.vi).includes(k) || plain(c.en).includes(k) || c.tags.some((t) => plain(t).includes(k))) : cards;
-    list.replaceChildren(...hits.slice(0, 100).map((c) => h('li', {},
-      h('a', { class: 'grow cardlink', href: '#card/' + encodeURIComponent(c.id) },
-        h('p', { class: 'w', lang: 'vi', text: c.vi }),
-        h('small', { text: [c.en, c.tags.join(', ')].filter(Boolean).join(' · ') })),
-      started.has(c.id) ? null : h('small', { class: 'pill', text: 'new' }))));
-    more.textContent = hits.length > 100 ? `Showing 100 of ${hits.length}: search to narrow.` : k ? `${hits.length} found.` : '';
+    list.show(k ? cards.filter((c) => plain(c.vi).includes(k) || plain(c.en).includes(k) || c.tags.some((t) => plain(t).includes(k))) : cards, fresh);
   };
-  q.addEventListener('input', draw);
-  draw();
+  q.addEventListener('input', () => draw(true));
+  draw(false);
+  app.here = { hash: '#cards', name: 'Cards' };
 
   const file = h('input', { type: 'file', accept: '.csv,.tsv,.txt,text/csv,text/plain', 'aria-label': 'Import cards from a CSV file' });
   file.addEventListener('change', async () => {
@@ -1010,8 +1069,7 @@ async function renderCards() {
         hasSample ? null : h('button', { type: 'button', onclick: (e) => loadSample(e.currentTarget) }, 'Add sample words')),
       h('p', { class: 'hint', text: 'CSV columns: vi, en, note, tags (a header row with those names, or Vietnamese / English / Notes / Section). A word already here isn’t added twice; it joins the file’s lists (its tags).' })),
     cards.length ? q : null,
-    list,
-    more,
+    list.els,
   );
 }
 
@@ -1093,7 +1151,7 @@ async function renderCard(id) {
       toast(`Added “${rec.vi}”.`, 2500);
       vi.value = ''; en.value = ''; note.value = '';
       vi.focus();
-    } else { toast('Saved.', 2000); location.hash = '#cards'; }
+    } else { toast('Saved.', 2000); location.hash = app.backTo.hash; }
   };
 
   let status = null;
@@ -1106,7 +1164,7 @@ async function renderCard(id) {
   }
 
   setView(
-    h('div', { class: 'top' }, h('h1', { text: isNew ? 'Add a word' : 'Edit card' }), h('a', { href: '#cards', text: 'Cards' })),
+    h('div', { class: 'top' }, h('h1', { text: isNew ? 'Add a word' : 'Edit card' }), h('a', { href: app.backTo.hash, text: app.backTo.name })),
     h('form', { class: 'card form', onsubmit: save },
       field('Vietnamese (alternatives split by /)', vi),
       field('Meaning', en),
@@ -1124,7 +1182,7 @@ async function deleteCard(c) {
   if (!confirm(`Delete “${c.vi}” and its practice history? This can't be undone (a backup made earlier still has it).`)) return;
   await db.batch([{ store: 'cards', del: c.id }, ...KINDS.map((k) => ({ store: 'states', del: `${c.id}:${k}` }))]);
   toast(`Deleted “${c.vi}”.`);
-  location.hash = '#cards';
+  location.hash = app.backTo.hash;
 }
 
 // ---------- Settings ----------
@@ -1277,6 +1335,7 @@ async function main() {
   watchVoices();
   keepShellInPlace();
   window.addEventListener('hashchange', route);
+  view().addEventListener('scroll', () => { const m = app.listOnScreen; if (m && m.ul.isConnected) m.y = view().scrollTop; }, { passive: true });
   document.addEventListener('keydown', onKey);
   registerSW();
   await route();
