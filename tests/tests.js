@@ -12,6 +12,10 @@ import { parseCsv, cardsFromCsv, planImport, toCsv } from '../js/csv.js';
 import { SAMPLE } from '../js/sample.js';
 import { pickVoice } from '../js/speak.js';
 import { swipeVerdict, watchSwipe, SWIPE_MIN, TAP_MAX } from '../js/swipe.js';
+import {
+  REVIEW, ROUND, wordStatus, progress, studySets, setCards, shuffled, learnRound, meaningText, meaningChoices,
+  flashStart, flashCard, flashDone, flashAnswer, flashUndo, flashKeepGoing,
+} from '../js/study.js';
 
 const out = document.getElementById('out');
 const results = { pass: 0, fail: 0, failures: [], done: false };
@@ -400,6 +404,99 @@ async function run() {
       drag([[300, 100], [300, 100]]);
       ok(seen.length === 0, 'stop() stops watching');
     } finally { el.remove(); }
+  });
+
+  // A made-up deck for the study tests, and a repeatable "random" (so a shuffle can be checked).
+  const seeded = (seed) => () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const deck = (n, tag = 'A') => Array.from({ length: n }, (_, i) => ({ id: 'w' + i, vi: 'từ ' + i, en: 'word ' + i, note: '', tags: i % 2 ? [tag, 'B'] : [tag], added: T0, order: i, source: 'test' }));
+  const both = sanitizeSettings({});
+  const mastered = (id, kind) => rate(rate(freshState(id, kind, T0), GOOD, T0), GOOD, T0 + MIN);
+
+  await test('study: two right answers in a row take a new word past its learning steps; sets count new, learning, mastered', () => {
+    let s = freshState('w0', 'spell', T0);
+    s = rate(s, GOOD, T0);
+    ok(s.state !== REVIEW, 'one right answer: still learning (state ' + s.state + ')');
+    s = rate(s, GOOD, T0 + MIN);
+    ok(s.state === REVIEW, 'two right answers: past the learning steps (state ' + s.state + ', REVIEW = ' + REVIEW + ')');
+    let a = rate(rate(freshState('w0', 'mean', T0), GOOD, T0), AGAIN, T0 + MIN);
+    a = rate(a, GOOD, T0 + 2 * MIN);
+    ok(a.state !== REVIEW, 'after a miss, one right answer is not enough (state ' + a.state + ')');
+    ok(rate(a, GOOD, T0 + 12 * MIN).state === REVIEW, 'two in a row after the miss are');
+
+    const cards = deck(6);
+    const byId = new Map([['w0:spell', mastered('w0', 'spell')], ['w0:mean', mastered('w0', 'mean')], ['w1:spell', mastered('w1', 'spell')], ['w2:mean', rate(freshState('w2', 'mean', T0), GOOD, T0)]]);
+    ok(wordStatus(cards[0], byId, ['spell', 'mean']) === 'mastered', 'both ways mastered');
+    ok(wordStatus(cards[1], byId, ['spell', 'mean']) === 'learning', 'one way mastered, the other not started: learning');
+    ok(wordStatus(cards[1], byId, ['spell']) === 'mastered', 'with Meaning switched off, Writing alone decides');
+    ok(wordStatus(cards[2], byId, ['spell', 'mean']) === 'learning' && wordStatus(cards[3], byId, ['spell', 'mean']) === 'new', 'learning and new');
+    const p = progress(cards, byId, ['spell', 'mean']);
+    ok(p.words === 6 && p.mastered === 1 && p.learning === 2 && p.new === 3, 'progress ' + JSON.stringify(p));
+
+    const sets = studySets([...cards, { ...cards[0], id: 'z', vi: 'zz', tags: ['Ăn uống'], order: 9 }], [...byId.values()], both);
+    ok(sets[0].tag === '' && sets[0].words === 7, 'All words first, every card counted');
+    ok(sets.map((x) => x.tag).join('|') === '|A|Ăn uống|B', 'then the lists by name: ' + sets.map((x) => x.tag).join('|'));
+    const b = sets.find((x) => x.tag === 'B');
+    ok(b.words === 3 && b.mastered === 0 && b.learning === 1 && b.new === 2, 'a word in two lists counts in both: ' + JSON.stringify(b));
+    ok(setCards([...cards].reverse(), 'B').map((c) => c.id).join() === 'w1,w3,w5' && setCards(cards, '').length === 6, 'a set’s cards in deck order; no tag = all');
+    const sh = shuffled(cards, seeded(7)).map((c) => c.id);
+    ok(sh.slice().sort().join() === cards.map((c) => c.id).sort().join() && sh.join() !== cards.map((c) => c.id).join(), 'a shuffle keeps every card once: ' + sh.join());
+  });
+
+  await test('study: Learn rounds take words under way first, ask what isn’t mastered, and end when a set is mastered', () => {
+    const cards = deck(10);
+    let r = learnRound(cards, new Map(), both);
+    ok(r.words === ROUND && r.left === 10, `a round is ${ROUND} words: ${r.words}, ${r.left} left`);
+    ok(r.items.length === 2 * ROUND && r.items.slice(0, ROUND).every((i) => i.kind === 'spell') && r.items.slice(ROUND).every((i) => i.kind === 'mean'), 'writing first, then meaning');
+    ok(r.items.every((i) => i.state === null) && r.items[0].card.id === 'w0', 'new words in deck order');
+    const byId = new Map([['w8:spell', rate(freshState('w8', 'spell', T0), GOOD, T0)], ['w0:spell', mastered('w0', 'spell')], ['w0:mean', mastered('w0', 'mean')], ['w1:spell', mastered('w1', 'spell')]]);
+    r = learnRound(cards, byId, both, 3);
+    ok(r.left === 9 && r.words === 3, 'mastered words leave the rounds: ' + JSON.stringify({ left: r.left, words: r.words }));
+    const keys = r.items.map((i) => i.key);
+    ok(keys.includes('w1:mean') && !keys.includes('w1:spell'), 'a way already mastered is not asked again: ' + keys.join());
+    ok(keys.join() === 'w8:spell,w2:spell,w1:mean,w8:mean,w2:mean', 'words under way (w1, w8) first, then new (w2), writing before meaning: ' + keys.join());
+    ok(r.items.find((i) => i.key === 'w8:spell').state.state !== REVIEW && r.items.find((i) => i.key === 'w2:spell').state === null, 'each item carries its saved state, or null when new');
+    ok(learnRound(cards, byId, sanitizeSettings({ mean: false }), 3).items.every((i) => i.kind === 'spell'), 'Meaning switched off: writing only');
+    const all = new Map(cards.flatMap((c) => [[`${c.id}:spell`, mastered(c.id, 'spell')], [`${c.id}:mean`, mastered(c.id, 'mean')]]));
+    r = learnRound(cards, all, both);
+    ok(r.items.length === 0 && r.left === 0, 'a mastered set has nothing left to learn');
+  });
+
+  await test('study: "pick the meaning" offers distinct meanings, without spelling hints, and needs something to mix in', () => {
+    ok(meaningText('thank you [cả…]') === 'thank you' && meaningText(' fast  [nh…] ') === 'fast' && meaningText('') === '', 'hints in brackets are dropped');
+    const pool = [
+      { id: 'a', en: 'thank you [cả…]' }, { id: 'b', en: 'Thank you [cá…]' }, { id: 'c', en: 'house' }, { id: 'd', en: '' },
+      { id: 'e', en: 'to eat' }, { id: 'f', en: 'house' }, { id: 'g', en: 'water' }, { id: 'h', en: 'rice' },
+    ];
+    for (let seed = 1; seed < 30; seed++) {
+      const m = meaningChoices(pool[0], pool, seeded(seed));
+      ok(m && m.answer === 'thank you' && m.options.includes('thank you'), 'the answer is offered, without its hint');
+      ok(m.options.length === 4 && new Set(m.options.map((o) => o.toLowerCase())).size === 4, 'four, no two alike: ' + m.options.join(' | '));
+      ok(!m.options.includes(''), 'never an empty one');
+    }
+    ok(meaningChoices({ id: 'x', en: '' }, pool) === null, 'no meaning on the card: no choice');
+    ok(meaningChoices(pool[2], [pool[2], pool[5]]) === null, 'nothing different to mix in: no choice');
+    const two = meaningChoices(pool[2], [pool[2], pool[4]], seeded(3));
+    ok(two && two.options.length === 2, 'a small set gives fewer options');
+  });
+
+  await test('study: Flashcards sort into Know and Still learning, go round the pile, and take back one sort', () => {
+    const cards = deck(4);
+    let f = flashStart(cards);
+    ok(flashCard(f).id === 'w0' && !flashDone(f), 'deck order unless shuffled');
+    ok(flashStart(cards, true, seeded(5)).order.map((c) => c.id).sort().join() === 'w0,w1,w2,w3', 'shuffled: every card once');
+    f = flashAnswer(flashAnswer(flashAnswer(f, true), false), true);
+    ok(f.know.join() === 'w0,w2' && f.still.join() === 'w1' && flashCard(f).id === 'w3', 'sorted so far');
+    f = flashUndo(f);
+    ok(f.know.join() === 'w0' && flashCard(f).id === 'w2' && !f.last, 'undo: the card shows again and leaves its pile');
+    ok(flashUndo(f) === f, 'one step only');
+    f = flashAnswer(flashAnswer(f, false), false);
+    ok(flashDone(f) && f.still.join() === 'w1,w2,w3' && flashAnswer(f, true) === f, 'end of the pile');
+    f = flashKeepGoing(f);
+    ok(f.order.map((c) => c.id).join() === 'w1,w2,w3' && f.i === 0 && f.still.length === 0 && f.know.join() === 'w0', 'keep going: the Still learning pile only; Know keeps counting');
+    f = flashAnswer(flashAnswer(flashAnswer(f, true), true), false);
+    ok(f.know.length + f.still.length === 4 && flashKeepGoing(f).order.length === 1, 'every card is in one pile at the end');
+    ok(sanitizeSettings({ flashFront: 'en', flashShuffle: true }).flashFront === 'en' && sanitizeSettings({ flashFront: 'fr' }).flashFront === 'vi'
+      && sanitizeSettings({ flashShuffle: 'yes' }).flashShuffle === false, 'Flashcards settings: front side from its list, shuffle a yes/no');
   });
 
   await test('release: the service worker caches this version, and every file it lists is served', async () => {

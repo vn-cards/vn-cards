@@ -173,3 +173,45 @@ button.linkbtn[hidden] { display: none; }
 .form .field input { width: 100%; }
 ul.plain { list-style: none; padding: 0; margin: 0; }
 ul.plain li { padding: 4px 0; }
+
+/* ---------- Sets ---------- */
+.row.between { justify-content: space-between; flex-wrap: nowrap; }
+a.back { display: inline-block; padding: 10px 0; text-decoration: none; }
+h2.section { margin: 20px 0 0; }
+.today-line b { font-size: 1.05rem; }
+.today-line p { margin: 2px 0 0; }
+.sets .setlink { display: block; color: var(--text); text-decoration: none; padding: 4px 0; }
+.sets .w { margin: 0; font-weight: 600; font-size: 1.1rem; overflow-wrap: anywhere; }
+.sets small { white-space: nowrap; }
+/* progress: mastered · learning · not started (each part's size is set by app.js through the CSSOM) */
+.bar { display: flex; gap: 2px; height: 8px; margin: 6px 0 4px; border-radius: 4px; overflow: hidden; background: var(--surface-2); }
+.bar span { flex: 0 1 0; min-width: 0; }
+.bar span[hidden] { display: none; }
+.b-mastered { background: var(--ok); }
+.b-learning { background: var(--accent); }
+.b-new { background: var(--edge); }
+.pill.st-mastered { color: var(--ok); border-color: var(--ok); }
+.pill.st-learning { color: var(--accent); border-color: var(--accent); }
+.counts { margin: 0 0 12px; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 12px; }
+.tile { flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; min-height: 84px; padding: 14px; text-align: left; background: var(--surface); border-color: var(--edge); }
+.tile b { font-size: 1.15rem; }
+.tile small { color: var(--text-2); }
+.tile:not(:disabled):hover { border-color: var(--accent); }
+.modes select { max-width: 60%; }
+.modes .hint { margin: 6px 0 0; }
+
+/* ---------- Flashcards ---------- */
+.flash { min-height: min(46vh, 360px); display: flex; flex-direction: column; justify-content: center; text-align: center; }
+.flash .face .row { justify-content: center; }
+.flash hr { width: 100%; border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+.answers.two button { font-weight: 600; }
+.answers .know { border-color: var(--ok); color: var(--ok); }
+.answers .still { border-color: var(--bad); color: var(--bad); }
+.piles { text-align: center; margin: 8px 0; }
+.stats.two { grid-template-columns: 1fr 1fr; }
+
+/* ---------- Learn ---------- */
+.round { margin: 0 0 4px; }
+.round[hidden] { display: none; }
+.choice.meaning, .choices.long .choice.meaning { font-size: 1.1rem; font-weight: 500; justify-content: flex-start; text-align: left; }

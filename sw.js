@@ -3,7 +3,7 @@
 // Every release bumps VERSION here AND in js/config.js; every file the app needs goes in FILES
 // (tools/check_release.py checks both, and the release test fetches every file listed).
 
-const VERSION = 'vn-cards-v0.4.3';
+const VERSION = 'vn-cards-v0.5.0';
 const PREFIX = VERSION.slice(0, VERSION.lastIndexOf('-v') + 1); // 'vn-cards-': this app's caches, and only those
 const FILES = [
   './',
@@ -22,6 +22,7 @@ const FILES = [
   'js/sample.js',
   'js/speak.js',
   'js/srs.js',
+  'js/study.js',
   'js/swipe.js',
   'js/ui.js',
   'js/viet.js',

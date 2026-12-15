@@ -1,5 +1,7 @@
-// app.js: screens and wiring. Routes: #today (counts, start), #review (practice), #cards (list, search, import,
-// export), #card/<id> (add or edit one), #settings. All text is set with textContent (never innerHTML).
+// app.js: screens and wiring. Routes: #sets (home: your sets), #set/<tag> (one set; no tag = all words),
+// #flash/<tag> (Flashcards), #learn/<tag> (Learn rounds), #today (the schedule: counts, start), #review (practice),
+// #cards (list, search, import, export), #card/<id> (add or edit one), #settings.
+// All text is set with textContent (never innerHTML).
 
 import { APP, VERSION } from './config.js';
 import { h, view, setView, toast, stamp, shareOrDownload } from './ui.js';
@@ -13,6 +15,10 @@ import { cardsFromCsv, planImport, toCsv } from './csv.js';
 import { SAMPLE, SAMPLE_TAG } from './sample.js';
 import { watchVoices, currentVoice, say } from './speak.js';
 import { watchSwipe, SWIPE_MIN } from './swipe.js';
+import {
+  studySets, setCards, wordStatus, progress, learnRound, meaningChoices, flashStart, flashCard, flashDone, flashAnswer, flashUndo,
+  flashKeepGoing, ROUND,
+} from './study.js';
 
 // Test mode (?test=1) only on this computer, never on the live site: no service worker (so the files on disk always
 // run), a handle for scripted checks, and a button that makes every practised card due now.
@@ -23,7 +29,9 @@ const app = {
   busy: false, // true while something must not be interrupted by an update's reload
   lastRoute: null,
   pending: null, // today's session, worked out when Today is drawn, so Start can say the first word inside the tap
-  session: null, // the practice under way
+  session: null, // the practice under way: mode 'review' (Today) or 'learn' (a set)
+  pendingLearn: null, // a set's cards and states, worked out when the set is drawn, so Learn can start inside the tap
+  flash: null, // the Flashcards pass under way: { tag, f (study.js), flipped }; kept while the app is open
   cardQuery: '',
 };
 
@@ -50,10 +58,16 @@ async function loadAll() {
 const byOrder = (a, b) => a.order - b.order || a.added - b.added;
 const maxOrder = (cards) => cards.reduce((m, c) => Math.max(m, c.order), 0);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const kindsOn = () => KINDS.filter((k) => app.settings[k]);
+const setName = (tag) => tag || 'All words';
+const setHash = (name, tag) => `#${name}` + (tag ? '/' + encodeURIComponent(tag) : '');
 
 // ---------- routes ----------
-const routes = { today: renderToday, review: renderReview, cards: renderCards, card: renderCard, settings: renderSettings };
-const TAB_OF = { review: 'today', card: 'cards' };
+const routes = {
+  sets: renderSets, set: renderSet, flash: renderFlash, learn: renderLearn,
+  today: renderToday, review: renderReview, cards: renderCards, card: renderCard, settings: renderSettings,
+};
+const TAB_OF = { set: 'sets', flash: 'sets', learn: 'sets', review: 'today', card: 'cards' };
 
 function markTab(name) {
   const tab = TAB_OF[name] || name;
@@ -71,9 +85,9 @@ function settle() {
 }
 
 async function route() {
-  const [name, arg] = (location.hash.slice(1) || 'today').split('/');
-  const key = Object.hasOwn(routes, name) ? name : 'today';
-  if (key !== 'review') app.session = null; // leaving practice ends it; Today works out what's left
+  const [name, arg] = (location.hash.slice(1) || 'sets').split('/');
+  const key = Object.hasOwn(routes, name) ? name : 'sets';
+  if (key !== 'review' && key !== 'learn') app.session = null; // leaving practice ends it; Today works out what's left
   markTab(key);
   try {
     await routes[key](arg ? decodeURIComponent(arg) : undefined);
@@ -83,22 +97,318 @@ async function route() {
   settle();
 }
 
+// ---------- Sets (home) ----------
+const STATUS_WORDS = { new: 'not started', learning: 'learning', mastered: 'mastered' };
+const countsWords = (p) => `${p.mastered} mastered · ${p.learning} learning · ${p.new} not started`;
+const stat = (n, label) => h('div', { class: 'stat' }, h('b', { text: String(n) }), h('span', { text: label }));
+
+/** A bar in three parts: mastered, learning, not started. Sizes go through the CSSOM (no inline style attribute). */
+function progressBar(p) {
+  const parts = [['b-mastered', p.mastered], ['b-learning', p.learning], ['b-new', p.new]].map(([cls, n]) => {
+    const s = h('span', { class: cls, hidden: n === 0 });
+    s.style.flexGrow = String(n);
+    return s;
+  });
+  return h('div', { class: 'bar', role: 'img', 'aria-label': countsWords(p) }, parts);
+}
+
+/** With no cards at all (Sets and Today). */
+function noCardsYet() {
+  return h('div', { class: 'card' },
+    h('h2', { text: 'No cards yet' }),
+    h('p', { text: 'Add your own words on the Cards tab, one at a time or from a spreadsheet file, or start with 30 common words.' }),
+    h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'primary', onclick: (e) => loadSample(e.currentTarget) }, 'Load 30 sample words'),
+      h('a', { class: 'btn', href: '#cards' }, 'Go to Cards')));
+}
+
+async function renderSets() {
+  const now = Date.now();
+  const data = await loadAll();
+  const top = h('div', { class: 'top' }, h('h1', { text: 'Sets' }), h('span', { text: `${APP} ${VERSION}` }));
+  if (!data.cards.length) { setView(top, noCardsYet()); return; }
+  const s = buildSession({ ...data, settings: app.settings, now });
+  app.pending = s; // Start here begins Today's practice, inside the tap
+  const today = h('div', { class: 'card row between today-line' },
+    h('div', { class: 'grow' },
+      h('b', { text: 'Today' }),
+      h('p', { class: 'muted', text: s.items.length ? `${s.due} due · ${s.newCards} new` : 'All done for now.' })),
+    s.items.length ? h('button', { type: 'button', class: 'primary', onclick: startSession }, `Start · ${s.items.length}`)
+      : h('a', { class: 'btn', href: '#today' }, 'Open'));
+  const list = h('ul', { class: 'list sets' }, studySets(data.cards, data.states, app.settings).map((st) => h('li', {},
+    h('a', { class: 'grow setlink', href: setHash('set', st.tag) },
+      h('div', { class: 'row between' }, h('p', { class: 'w', text: setName(st.tag) }), h('small', { text: plural(st.words, 'word') })),
+      progressBar(st),
+      h('small', { text: countsWords(st) })))));
+  setView(top, today, list,
+    h('p', { class: 'hint', text: 'A set is a list: a tag on your cards. Add words or import a list on the Cards tab.' }));
+}
+
+/** One set: its progress, Flashcards and Learn, and its words. tag '' = all words. */
+async function renderSet(tag = '') {
+  const data = await loadAll();
+  const cards = setCards(data.cards, tag);
+  const stateById = new Map(data.states.map((s) => [s.id, s]));
+  const back = h('a', { class: 'back', href: '#sets' }, '‹ Sets');
+  if (!cards.length) {
+    setView(back, h('h1', { text: setName(tag) }),
+      h('p', { class: 'muted', text: 'No words in this set. A set is a tag on your cards: add it to a card, or import a list, on the Cards tab.' }));
+    return;
+  }
+  app.pendingLearn = { tag, cards, all: data.cards, stateById };
+  const kinds = kindsOn();
+  const p = progress(cards, stateById, kinds);
+  const round = learnRound(cards, stateById, app.settings);
+
+  const front = h('select', { id: 'f-front' },
+    h('option', { value: 'vi', selected: app.settings.flashFront === 'vi' }, 'Vietnamese'),
+    h('option', { value: 'en', selected: app.settings.flashFront === 'en' }, 'English'));
+  front.addEventListener('change', async () => { app.settings.flashFront = front.value; app.settings = sanitizeSettings(app.settings); await saveSettings(); });
+  const shuffle = h('input', { type: 'checkbox', id: 'f-shuffle', checked: app.settings.flashShuffle });
+  shuffle.addEventListener('change', async () => { app.settings.flashShuffle = shuffle.checked; app.settings = sanitizeSettings(app.settings); await saveSettings(); });
+  const fl = app.flash;
+  const resume = fl && fl.tag === tag && fl.f.i > 0 && !flashDone(fl.f);
+
+  const words = h('ul', { class: 'list cards' }, cards.slice(0, 100).map((c) => {
+    const st = wordStatus(c, stateById, kinds);
+    return h('li', {},
+      h('a', { class: 'grow cardlink', href: '#card/' + encodeURIComponent(c.id) },
+        h('p', { class: 'w', lang: 'vi', text: c.vi }),
+        c.en ? h('small', { text: c.en }) : null),
+      h('small', { class: 'pill st-' + st, text: STATUS_WORDS[st] }));
+  }));
+
+  // the two modes up top, like big buttons; their options and what each one does below
+  const tile = (title, sub, onclick, disabled) => h('button', { type: 'button', class: 'tile', onclick, disabled },
+    h('b', { text: title }), h('small', { text: sub }));
+  setView(
+    back,
+    h('div', { class: 'top' }, h('h1', { text: setName(tag) }), h('span', { text: plural(cards.length, 'word') })),
+    progressBar(p),
+    h('p', { class: 'muted counts', text: countsWords(p) }),
+    h('div', { class: 'tiles' },
+      tile('Flashcards', resume ? `Carry on · ${fl.f.i + 1} of ${fl.f.order.length}` : 'Flip and sort', () => startFlash(tag, resume)),
+      round.items.length ? tile('Learn', `${round.left} to go`, startLearn) : tile('Learn', '✓ All mastered', null, true)),
+    h('div', { class: 'card modes' },
+      h('label', { class: 'check between', for: 'f-front' }, 'Flashcards show first', front),
+      h('label', { class: 'check', for: 'f-shuffle' }, shuffle, 'Shuffle flashcards'),
+      resume ? h('button', { type: 'button', class: 'linkbtn', onclick: () => startFlash(tag, false) }, 'Start flashcards over') : null,
+      h('p', { class: 'hint', text: 'Flashcards: flip each card, then sort it into Know or Still learning. They never change your schedule.' }),
+      h('p', { class: 'hint', text: `Learn: rounds of ${ROUND} words. Pick the answer first, then type it; two right in a row each way masters a word. Learn saves your answers, so mastered words come back in Today when they’re due.` })),
+    h('h2', { class: 'section', text: 'Words' }),
+    words,
+    cards.length > 100 ? h('p', { class: 'hint', text: `Showing 100 of ${cards.length}. The Cards tab searches them all.` }) : null,
+  );
+}
+
+// ---------- Flashcards: flip, then sort into Know or Still learning. Nothing here touches the schedule. ----------
+function startFlash(tag, carryOn) {
+  const pl = app.pendingLearn;
+  if (!pl || pl.tag !== tag) return;
+  if (!carryOn || !app.flash || app.flash.tag !== tag) app.flash = { tag, cards: pl.cards, f: flashStart(pl.cards, app.settings.flashShuffle), flipped: false };
+  history.pushState(null, '', setHash('flash', tag));
+  markTab('flash');
+  drawFlash(true); // inside the tap, so the first word can be said aloud
+  settle();
+}
+
+async function renderFlash(tag = '') {
+  if (!app.flash || app.flash.tag !== tag) {
+    const cards = setCards(await db.all('cards'), tag);
+    app.flash = { tag, cards, f: flashStart(cards, app.settings.flashShuffle), flipped: false };
+  }
+  drawFlash(false);
+}
+
+function drawFlash(sayIt) {
+  const fl = app.flash;
+  if (!fl.f.order.length) {
+    setView(h('div', { class: 'top' }, h('h1', { text: 'Flashcards' })), h('p', { class: 'muted', text: 'No words in this set.' }),
+      h('a', { class: 'btn', href: '#sets' }, 'Back to Sets'));
+    return;
+  }
+  if (flashDone(fl.f)) { drawFlashDone(); return; }
+  const ui = fl.ui = {
+    count: h('span', {}),
+    piles: h('p', { class: 'hint piles' }),
+    stamp: h('div', { class: 'stamp', 'aria-hidden': 'true' }),
+    face: h('div', { class: 'face', 'aria-live': 'polite' }),
+    tip: h('p', { class: 'hint tip' }),
+    undo: h('button', { type: 'button', class: 'linkbtn', hidden: true, onclick: () => flashBack() }, '↶ Undo'),
+  };
+  ui.card = h('div', { class: 'card review flash swipeable' }, ui.stamp, ui.face, ui.tip);
+  watchFlashSwipes(ui.card);
+  setView(
+    h('div', { class: 'top' }, h('h1', { text: 'Flashcards' }), ui.count),
+    ui.card,
+    h('div', { class: 'answers two' },
+      h('button', { type: 'button', class: 'still', onclick: () => flashSort(false) }, '✗ Still learning'),
+      h('button', { type: 'button', class: 'know', onclick: () => flashSort(true) }, '✓ Know')),
+    ui.piles,
+    h('div', { class: 'foot' }, h('p', { class: 'hint' }, h('a', { href: setHash('set', fl.tag), text: 'Back to ' + setName(fl.tag) })), ui.undo),
+  );
+  showFlash(sayIt);
+}
+
+function showFlash(sayIt) {
+  const fl = app.flash, f = fl.f, ui = fl.ui;
+  fl.flipped = false;
+  ui.count.textContent = `${f.i + 1} / ${f.order.length}`;
+  ui.piles.textContent = `Know ${f.know.length} · Still learning ${f.still.length}`;
+  ui.undo.hidden = !f.last;
+  drawFace();
+  if (sayIt && app.settings.flashFront === 'vi' && app.settings.sayPrompt) say(flashCard(f).vi);
+}
+
+/** The card's front, and after a flip its back under it. */
+function drawFace() {
+  const fl = app.flash, ui = fl.ui, c = flashCard(fl.f);
+  const viSide = () => [h('p', { class: 'vi', lang: 'vi', text: c.vi }), h('div', { class: 'row' }, hearBtn(c.vi))];
+  const enSide = () => [h('p', { class: 'en', text: c.en || '(no meaning on this card)' })];
+  const frontVi = app.settings.flashFront !== 'en';
+  const back = fl.flipped ? [h('hr'), ...(frontVi ? enSide() : viSide()), c.note ? h('p', { class: 'muted', lang: 'vi', text: c.note }) : null] : [];
+  ui.face.replaceChildren(...present(...(frontVi ? viSide() : enSide()), ...back));
+  ui.tip.textContent = fl.flipped ? (COARSE() ? 'Swipe right: Know · swipe left: Still learning.' : 'Keys: → Know · ← Still learning.')
+    : (COARSE() ? 'Tap the card to flip it.' : 'Space flips the card.');
+}
+
+function flipFlash() {
+  const fl = app.flash;
+  if (!fl || !fl.ui || flashDone(fl.f)) return;
+  fl.flipped = !fl.flipped;
+  drawFace();
+  if (fl.flipped && app.settings.flashFront === 'en' && app.settings.sayAnswer) say(flashCard(fl.f).vi);
+}
+
+/** knew = true: Know; false: Still learning. The next card shows inside the tap or swipe. */
+function flashSort(knew) {
+  const fl = app.flash;
+  if (!fl || flashDone(fl.f)) return;
+  fl.f = flashAnswer(fl.f, knew);
+  if (flashDone(fl.f)) drawFlashDone(); else showFlash(true);
+}
+
+function flashBack() {
+  const fl = app.flash;
+  if (!fl || !fl.f.last) return;
+  fl.f = flashUndo(fl.f);
+  if (fl.ui && fl.ui.card.isConnected) showFlash(true);
+  else { drawFlash(true); settle(); } // from the end-of-pass screen
+}
+
+function watchFlashSwipes(card) {
+  const live = () => !!(app.flash && app.flash.ui && app.flash.ui.card === card && !flashDone(app.flash.f));
+  watchSwipe(card, {
+    enabled: live,
+    onTap: () => { if (live()) flipFlash(); },
+    onDrag: (dx) => { if (live()) dragLook(card, dx, 'Know', 'Still learning'); },
+    onCancel: () => settleCard(card),
+    onSwipe: (dir) => {
+      if (!live()) { settleCard(card); return; }
+      flyOff(card, dir === 'right' ? 1 : -1);
+      flashSort(dir === 'right');
+    },
+  });
+}
+
+function drawFlashDone() {
+  const fl = app.flash, f = fl.f;
+  const restart = () => { fl.f = flashStart(fl.cards, app.settings.flashShuffle); drawFlash(true); settle(); };
+  const keepGoing = () => { fl.f = flashKeepGoing(fl.f); drawFlash(true); settle(); };
+  setView(
+    h('div', { class: 'top' }, h('h1', { text: f.still.length ? 'End of the pile' : 'You know them all' }), h('span', { text: setName(fl.tag) })),
+    h('div', { class: 'card' },
+      h('div', { class: 'stats two' }, stat(f.know.length, 'know'), stat(f.still.length, 'still learning')),
+      h('div', { class: 'row' },
+        f.still.length ? h('button', { type: 'button', class: 'primary', onclick: keepGoing }, `Keep going · ${f.still.length}`) : null,
+        h('button', { type: 'button', class: f.still.length ? null : 'primary', onclick: restart }, 'Start over'),
+        f.last ? h('button', { type: 'button', onclick: () => flashBack() }, '↶ Undo') : null),
+      h('p', { class: 'hint', text: 'Flashcards don’t change your schedule. To make words stick, Learn this set.' }),
+      h('a', { class: 'btn', href: setHash('set', fl.tag) }, 'Back to ' + setName(fl.tag))),
+  );
+}
+
+/** Keys for Flashcards: Space or Enter flips, → Know, ← Still learning, Ctrl+Z or ⌘Z takes back the last sort. */
+function flashKey(e) {
+  const fl = app.flash;
+  if (!fl || !fl.ui || e.isComposing || e.keyCode === 229 || e.altKey) return;
+  const at = e.target instanceof Element ? e.target : null;
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+    if (fl.f.last) { e.preventDefault(); flashBack(); }
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || (at && at.closest('input, textarea, select, button, a')) || flashDone(fl.f)) return;
+  if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); flipFlash(); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); flashSort(true); }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); flashSort(false); }
+}
+
+// ---------- Learn: rounds on one set; answers are scheduled like any other ----------
+function learnSession(tag, cards, all, stateById, round) {
+  const lr = learnRound(cards, stateById, app.settings);
+  const withMeaning = cards.filter((c) => c.en.trim()).length;
+  // "pick the meaning" mixes in other meanings from the set, or from every card when the set is too small
+  return { ...newSession({ items: lr.items }), mode: 'learn', tag, cards, all, stateById, round, pool: withMeaning >= 4 ? cards : all };
+}
+
+/** From the set's Learn button: draw the first question inside the tap, so it can be said aloud. */
+function startLearn() {
+  const pl = app.pendingLearn;
+  if (!pl) return;
+  app.session = learnSession(pl.tag, pl.cards, pl.all, new Map(pl.stateById), 1);
+  history.pushState(null, '', setHash('learn', pl.tag));
+  markTab('learn');
+  sayPrompt(app.session.items[0]);
+  drawReview();
+  settle();
+}
+
+async function renderLearn(tag = '') {
+  const r = app.session;
+  if (!r || r.mode !== 'learn' || r.tag !== tag) {
+    const data = await loadAll();
+    app.session = learnSession(tag, setCards(data.cards, tag), data.cards, new Map(data.states.map((s) => [s.id, s])), 1);
+  }
+  drawReview();
+}
+
+function nextRound() {
+  const r = app.session;
+  if (!r || r.mode !== 'learn') return;
+  app.session = learnSession(r.tag, r.cards, r.all, r.stateById, r.round + 1);
+  sayPrompt(app.session.items[0]);
+  drawReview();
+  settle();
+}
+
+function drawRoundDone() {
+  const r = app.session;
+  const p = progress(r.cards, r.stateById, kindsOn());
+  const all = p.mastered === p.words;
+  setView(
+    h('div', { class: 'top' }, h('h1', { text: all ? 'Set mastered' : `Round ${r.round} done` }), h('span', { text: setName(r.tag) })),
+    h('div', { class: 'card' },
+      progressBar(p),
+      h('p', { class: 'muted', text: countsWords(p) }),
+      r.answered ? h('p', { text: `This round: ${plural(r.answered, 'answer')} · ${r.right} of ${r.seen.size} right the first time.` }) : null,
+      all ? h('p', { text: 'Every word in this set is mastered. They come back in Today when they’re due; Flashcards work any time.' }) : null,
+      h('div', { class: 'row' },
+        all ? null : h('button', { type: 'button', class: 'primary', onclick: nextRound }, 'Next round'),
+        h('a', { class: 'btn', href: setHash('set', r.tag) }, 'Back to set'),
+        r.undo ? h('button', { type: 'button', onclick: () => undo() }, '↶ Undo last answer') : null)),
+  );
+}
+
 // ---------- Today ----------
 async function renderToday() {
   const now = Date.now();
   const data = await loadAll();
   const s = buildSession({ ...data, settings: app.settings, now });
   app.pending = s;
-  const stat = (n, label) => h('div', { class: 'stat' }, h('b', { text: String(n) }), h('span', { text: label }));
 
   let main;
   if (!data.cards.length) {
-    main = h('div', { class: 'card' },
-      h('h2', { text: 'No cards yet' }),
-      h('p', { text: 'Add your own words on the Cards tab, one at a time or from a spreadsheet file, or start with 30 common words.' }),
-      h('div', { class: 'row' },
-        h('button', { type: 'button', class: 'primary', onclick: (e) => loadSample(e.currentTarget) }, 'Load 30 sample words'),
-        h('a', { class: 'btn', href: '#cards' }, 'Go to Cards')));
+    main = noCardsYet();
   } else {
     let rest = null;
     if (!s.items.length) {
@@ -166,7 +476,7 @@ async function makeAllDue() {
 }
 
 // ---------- Practice ----------
-function newSession(s) { return { items: s.items.slice(), answered: 0, right: 0, seen: new Set(), current: null, phase: 'ask', typed: '', mistakes: [], ui: null, undo: null }; }
+function newSession(s) { return { mode: 'review', items: s.items.slice(), answered: 0, right: 0, seen: new Set(), current: null, phase: 'ask', typed: '', mistakes: [], ui: null, undo: null }; }
 
 /** Start from Today's button: draw the first card inside the tap, so it can be said aloud and the keyboard can open. */
 function startSession() {
@@ -180,7 +490,7 @@ function startSession() {
 }
 
 async function renderReview() {
-  if (!app.session) {
+  if (!app.session || app.session.mode !== 'review') {
     const s = buildSession({ ...(await loadAll()), settings: app.settings, now: Date.now() });
     app.session = newSession(s);
   }
@@ -199,8 +509,10 @@ function drawReview() {
     e.preventDefault();
     primary();
   });
+  const learn = r.mode === 'learn';
   r.ui = {
     left: h('span', {}),
+    progress: h('p', { class: 'hint round', hidden: !learn }),
     label: h('p', { class: 'kind' }),
     prompt: h('div', { class: 'prompt' }),
     choices: h('div', { class: 'choices' }),
@@ -214,9 +526,12 @@ function drawReview() {
   r.ui.card = h('div', { class: 'card review' }, r.ui.stamp, r.ui.label, r.ui.prompt, r.ui.choices, r.ui.input, r.ui.feedback, r.ui.buttons, r.ui.tip);
   watchMeaningSwipes(r.ui.card);
   setView(
-    h('div', { class: 'top' }, h('h1', { text: 'Practice' }), r.ui.left),
+    h('div', { class: 'top' }, h('h1', { text: learn ? 'Learn' : 'Practice' }), r.ui.left),
+    r.ui.progress,
     r.ui.card,
-    h('div', { class: 'foot' }, h('p', { class: 'hint' }, h('a', { href: '#today', text: 'Stop for now' }), ' · answers are saved as you go'), r.ui.undo),
+    h('div', { class: 'foot' }, h('p', { class: 'hint' },
+      learn ? h('a', { href: setHash('set', r.tag), text: 'Back to ' + setName(r.tag) }) : h('a', { href: '#today', text: 'Stop for now' }),
+      ' · answers are saved as you go'), r.ui.undo),
   );
   show(r.items[0]);
 }
@@ -239,14 +554,7 @@ function watchMeaningSwipes(card) {
     onTap: () => { const r = live(); if (r && r.phase === 'ask') reveal(); },
     onDrag: (dx) => {
       const r = live();
-      if (!r || r.phase !== 'shown') return;
-      card.classList.add('dragging');
-      card.style.transform = `translateX(${dx}px) rotate(${dx / 40}deg)`;
-      const good = dx > 0, sure = Math.min(1, Math.abs(dx) / SWIPE_MIN);
-      card.style.setProperty('--sure', String(sure)); // the stamp's opacity (app.css)
-      card.classList.toggle('to-good', good);
-      card.classList.toggle('to-again', !good);
-      r.ui.stamp.textContent = good ? 'Good' : 'Again';
+      if (r && r.phase === 'shown') dragLook(card, dx, 'Good', 'Again');
     },
     onCancel: () => settleCard(card),
     onSwipe: (dir) => {
@@ -258,6 +566,17 @@ function watchMeaningSwipes(card) {
       answer(dir === 'right' ? GOOD : AGAIN, []); // inside the gesture, so the next word can be said aloud
     },
   });
+}
+
+/** A card following a sideways drag: it tilts, its edge colours, and a stamp says what letting go will do. */
+function dragLook(card, dx, rightWord, leftWord) {
+  card.classList.add('dragging');
+  card.style.transform = `translateX(${dx}px) rotate(${dx / 40}deg)`;
+  const right = dx > 0;
+  card.style.setProperty('--sure', String(Math.min(1, Math.abs(dx) / SWIPE_MIN))); // the stamp's opacity (app.css)
+  card.classList.toggle('to-good', right);
+  card.classList.toggle('to-again', !right);
+  card.querySelector('.stamp').textContent = right ? rightWord : leftWord;
 }
 
 /** Put the card back in place: animated after a cancelled drag, at once when `now` (the next card is already on it). */
@@ -310,14 +629,20 @@ function show(item) {
   r.mistakes = [];
   r.choice = null;
   ui.left.textContent = `${r.items.length} left`;
+  if (r.mode === 'learn') {
+    const p = progress(r.cards, r.stateById, kindsOn());
+    ui.progress.textContent = `Round ${r.round} · ${p.mastered} of ${p.words} mastered`;
+  }
   ui.feedback.replaceChildren();
   ui.choices.replaceChildren();
   ui.card.classList.toggle('swipeable', item.kind === 'mean');
   ui.tip.textContent = item.kind === 'mean' ? meaningTip('ask') : '';
   ui.undo.hidden = !r.undo;
   const tags = item.card.tags.length ? h('small', { class: 'muted', text: item.card.tags.join(' · ') }) : null;
+  const mc = r.mode === 'learn' && item.kind === 'mean' ? meaningChoices(item.card, r.pool) : null;
   const choice = item.kind === 'spell' && item.state === null && app.settings.pickFirst ? spellingChoices(item.card.vi) : null;
-  if (choice) showPick(item, choice, tags);
+  if (mc) showMeaningPick(item, mc, tags);
+  else if (choice) showPick(item, choice, tags);
   else if (item.kind === 'spell') {
     ui.label.textContent = 'Write it in Vietnamese';
     ui.prompt.replaceChildren(h('p', { class: 'en', text: item.card.en || '(no meaning on this card: listen)' }), h('div', { class: 'row' }, hearBtn(item.card.vi), tags));
@@ -356,6 +681,55 @@ function showPick(item, choice, tags) {
   ui.tip.textContent = 'You type it when it comes back.' + (keys ? ` Keys: 1–${choice.options.length}.` : '');
 }
 
+// ---------- Learn: pick the meaning ----------
+// In Learn, a Meaning item is a choice of four meanings (the others from the set). Right counts as Good, wrong or
+// Don't know as Again, so two right picks in a row take it past its learning steps.
+
+function showMeaningPick(item, choice, tags) {
+  const r = app.session, ui = r.ui;
+  r.phase = 'mpick';
+  r.choice = choice;
+  const keys = !COARSE();
+  ui.card.classList.remove('swipeable');
+  ui.label.textContent = 'Pick the meaning';
+  ui.prompt.replaceChildren(h('p', { class: 'vi', lang: 'vi', text: item.card.vi }), h('div', { class: 'row' }, hearBtn(item.card.vi), tags));
+  ui.choices.replaceChildren(...choice.options.map((o, i) => h('button', { type: 'button', class: 'choice meaning', 'data-o': o, onclick: () => pickMeaning(o) },
+    keys ? h('small', { text: String(i + 1) }) : null, h('span', { text: o }))));
+  ui.choices.classList.add('long');
+  ui.input.hidden = true;
+  ui.buttons.replaceChildren(h('button', { type: 'button', onclick: () => meaningMiss(null) }, 'Don’t know'));
+  ui.tip.textContent = keys ? `Keys: 1–${choice.options.length}.` : '';
+}
+
+function pickMeaning(opt) {
+  const r = app.session;
+  if (!r || r.phase !== 'mpick') return;
+  r.typed = opt;
+  if (opt === r.choice.answer) { toast(`✓ ${opt}`, 1500); answer(GOOD, []); return; }
+  meaningMiss(opt);
+}
+
+/** A wrong pick (or Don't know): show the right meaning; Continue counts it as Again. */
+function meaningMiss(picked) {
+  const r = app.session;
+  if (!r || r.phase !== 'mpick') return;
+  const card = r.current.card, ui = r.ui;
+  r.phase = 'mwrong';
+  markChoices(picked);
+  ui.feedback.replaceChildren(...present(
+    picked ? h('p', { class: 'bad', text: '✗ Not quite' }) : null,
+    h('p', { class: 'en', text: card.en }),
+    card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null));
+  ui.tip.textContent = '';
+  ui.buttons.replaceChildren(h('button', { type: 'button', class: 'primary', onclick: () => answer(AGAIN, []) }, 'Continue'));
+}
+
+/** The button that moves on after a miss: Again with when it comes back (Today), or Continue (Learn). */
+function missBtn(p) {
+  return app.session.mode === 'learn' ? h('button', { type: 'button', class: 'primary', onclick: () => answer(AGAIN, app.session.mistakes) }, 'Continue')
+    : ratingBtn(AGAIN, 'Again', p[AGAIN], 'primary');
+}
+
 /** Grey out the choices and colour the right one (and the one picked, if wrong). */
 function markChoices(picked) {
   const r = app.session;
@@ -388,7 +762,7 @@ function pick(opt) {
   ui.input.value = '';
   ui.input.placeholder = 'Type it once, correctly';
   ui.input.focus({ preventScroll: true });
-  ui.buttons.replaceChildren(ratingBtn(AGAIN, 'Again', p[AGAIN], 'primary'));
+  ui.buttons.replaceChildren(missBtn(p));
 }
 
 /** Enter in the answer box does the main thing for the moment. */
@@ -398,6 +772,7 @@ function primary() {
   if (r.phase === 'ask') { if (r.current.kind === 'spell') doCheck(); else reveal(); }
   else if (r.phase === 'right') answer(GOOD, []);
   else if (r.phase === 'wrong') retype();
+  else if (r.phase === 'mwrong') answer(AGAIN, []);
 }
 
 const answerLine = (card) => h('div', { class: 'answer' },
@@ -424,7 +799,8 @@ function doCheck() {
     ui.feedback.replaceChildren(
       h('p', { class: 'ok', text: '✓ Right' + (res.also ? ` (the card spells it ${res.also})` : '') }),
       answerLine(card));
-    ui.buttons.replaceChildren(ratingBtn(HARD, 'Hard', p[HARD]), ratingBtn(GOOD, 'Good', p[GOOD], 'primary'), ratingBtn(EASY, 'Easy', p[EASY]));
+    if (r.mode === 'learn') ui.buttons.replaceChildren(h('button', { type: 'button', class: 'primary', onclick: () => answer(GOOD, []) }, 'Continue'));
+    else ui.buttons.replaceChildren(ratingBtn(HARD, 'Hard', p[HARD]), ratingBtn(GOOD, 'Good', p[GOOD], 'primary'), ratingBtn(EASY, 'Easy', p[EASY]));
   } else {
     r.phase = 'wrong';
     r.mistakes = res.mistakes.map((m) => m.code);
@@ -441,7 +817,7 @@ function doCheck() {
       card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null));
     ui.input.value = '';
     ui.input.placeholder = 'Type it once, correctly';
-    ui.buttons.replaceChildren(ratingBtn(AGAIN, 'Again', p[AGAIN], 'primary'), h('button', { type: 'button', onclick: () => answer(GOOD, []) }, 'I was right'));
+    ui.buttons.replaceChildren(missBtn(p), h('button', { type: 'button', onclick: () => answer(GOOD, []) }, 'I was right'));
   }
 }
 
@@ -459,7 +835,7 @@ function dontKnow() {
   ui.input.value = '';
   ui.input.placeholder = 'Type it once, correctly';
   ui.input.focus({ preventScroll: true });
-  ui.buttons.replaceChildren(ratingBtn(AGAIN, 'Again', p[AGAIN], 'primary'));
+  ui.buttons.replaceChildren(missBtn(p));
 }
 
 /** After a miss, typing the word once correctly moves on (as Again); a wrong copy says so and waits. */
@@ -492,7 +868,10 @@ function answer(rating, mistakes) {
   r.answered++;
   r.right += rightAdded;
   r.seen.add(item.key);
-  r.items = requeue(r.items.slice(1), item, next, now);
+  if (r.mode === 'learn') { // each item once a round; the next round asks again what isn't mastered yet
+    r.stateById.set(next.id, next);
+    r.items = r.items.slice(1);
+  } else r.items = requeue(r.items.slice(1), item, next, now);
   r.current = null;
   save([{ store: 'states', put: next }, { store: 'log', put: entry }], 'Couldn’t save that answer: ');
   if (r.items.length) { sayPrompt(r.items[0]); show(r.items[0]); } else drawDone();
@@ -521,6 +900,7 @@ function undo() {
   r.answered--;
   r.right -= u.rightAdded;
   if (!u.wasSeen) r.seen.delete(u.item.key);
+  if (r.stateById) { if (u.before) r.stateById.set(u.before.id, u.before); else r.stateById.delete(u.after.id); }
   save([{ store: 'log', del: u.logId }, u.before ? { store: 'states', put: u.before } : { store: 'states', del: u.after.id }], 'Couldn’t undo: ');
   toast(`Took back “${RATING_WORDS[u.rating]}” on ${u.item.card.vi}.`, 2500);
   sayPrompt(r.items[0]);
@@ -534,8 +914,9 @@ function undo() {
  * takes back the last answer, except while the answer box has text in it (there it undoes typing, as usual).
  */
 function onKey(e) {
+  if (/^#flash(\/|$)/.test(location.hash)) { flashKey(e); return; }
   const r = app.session;
-  if (!r || !r.ui || location.hash !== '#review' || e.isComposing || e.keyCode === 229 || e.altKey) return;
+  if (!r || !r.ui || !/^#(review|learn)(\/|$)/.test(location.hash) || e.isComposing || e.keyCode === 229 || e.altKey) return;
   const at = e.target instanceof Element ? e.target : null;
   const inBox = at && at.closest('input, textarea, select');
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
@@ -548,6 +929,12 @@ function onKey(e) {
     if (o) { e.preventDefault(); pick(o); }
     return;
   }
+  if (r.phase === 'mpick' && /^[1-9]$/.test(e.key)) {
+    const o = r.choice.options[Number(e.key) - 1];
+    if (o) { e.preventDefault(); pickMeaning(o); }
+    return;
+  }
+  if (r.phase === 'mwrong' && e.key === 'Enter') { e.preventDefault(); answer(AGAIN, []); return; }
   if (!r.current || r.current.kind !== 'mean') return;
   if (r.phase === 'ask' && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); reveal(); }
   else if (r.phase === 'shown' && /^[1-4]$/.test(e.key)) { e.preventDefault(); answer(Number(e.key), []); }
@@ -556,6 +943,7 @@ function onKey(e) {
 
 function drawDone() {
   const r = app.session; // kept until you leave practice, so the last answer can still be undone from here
+  if (r && r.mode === 'learn') { drawRoundDone(); return; }
   setView(
     h('div', { class: 'top' }, h('h1', { text: 'Done for now' })),
     h('div', { class: 'card' },

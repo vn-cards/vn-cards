@@ -15,10 +15,13 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 export const KINDS = ['spell', 'mean']; // spell: see the meaning, type the Vietnamese · mean: see the Vietnamese, recall the meaning
 const STATE_ID = /^([A-Za-z0-9_-]{1,64}):(spell|mean)$/;
 
-// newFrom: the list (a tag) new words come from; '' = all lists
-export const SETTING_DEFAULTS = { newPerDay: 10, spell: true, mean: true, pickFirst: true, sayPrompt: true, sayAnswer: true, theme: 'system', newFrom: '' };
+// newFrom: the list (a tag) new words come from; '' = all lists. flashFront: the side Flashcards show first.
+export const SETTING_DEFAULTS = {
+  newPerDay: 10, spell: true, mean: true, pickFirst: true, sayPrompt: true, sayAnswer: true, theme: 'system', newFrom: '',
+  flashFront: 'vi', flashShuffle: false,
+};
 const SETTING_RANGE = { newPerDay: [0, 100] };
-const SETTING_CHOICES = { theme: ['system', 'light', 'dark'] };
+const SETTING_CHOICES = { theme: ['system', 'light', 'dark'], flashFront: ['vi', 'en'] };
 const SETTING_TEXT = { newFrom: 40 }; // free text settings and their longest length (a tag is at most 40)
 
 /** Keep only known settings, each with the default's type, numbers inside their range, strings from their list or within their length. */
