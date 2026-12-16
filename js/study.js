@@ -3,11 +3,11 @@
 // touches the schedule. Learn: rounds of a few words that go from picking the answer to typing it. Its answers are
 // scheduled like any other, so a word mastered here comes back in Today when it's due. Practice again: Learn's rounds
 // over words already started, weakest first, without touching the schedule. Progress: what's coming up, each day's
-// answers, words started, and the words most missed or slowest to answer (report).
+// answers, words known over time (replayed from the answers), and the words most missed or slowest to answer (report).
 // Pure functions: no storage, no page; app.js draws and saves.
 
 import { KINDS } from './io.js';
-import { AGAIN, dayStart, scheduled } from './srs.js';
+import { AGAIN, dayStart, scheduled, rate, freshState } from './srs.js';
 
 const VI_ORDER = new Intl.Collator('vi'); // one collator: far faster than localeCompare per pair on a long list
 
@@ -197,8 +197,10 @@ const median = (xs) => { const s = [...xs].sort((a, b) => a - b), m = s.length >
  * The Progress page's numbers at `now`:
  * - coming: the next AHEAD days, [{ day (its start), due, done }]. due = items due that day for the kinds switched on
  *   (an overdue one counts today); done (today only) = scheduled answers already given today.
- * - days: the last BACK days, oldest first, [{ day, right, missed, started }]. Every answer counts (Today, Learn,
- *   Practice again, Flashcards); missed = Again or Still learning. started = words first practised that day.
+ * - days: the last BACK days, oldest first, [{ day, right, missed, started, mastered, learning }]. Every answer counts
+ *   (Today, Learn, Practice again, Flashcards); missed = Again or Still learning. started = words first practised that
+ *   day. mastered and learning = words in each at the end of that day (today: now), by the kinds switched on, rebuilt
+ *   by replay(); unknown = words left out of those two because their replay didn't match.
  * - streak: days in a row with an answer, up to today (or up to yesterday, until today's first answer).
  * - week: { answers, right } over the last 7 days; words: { words, new, learning, mastered } over every card.
  * - missed: up to TOP words missed in the last BACK days, most first, [{ card, n, last }].
@@ -247,7 +249,64 @@ export function report({ cards, states, log, settings, now }) {
   const slow = entries.filter((e) => e.ms.length).map((e) => ({ card: e.card, ms: median(e.ms), n: e.ms.length }))
     .filter((e) => e.ms >= SLOW).sort((a, b) => b.ms - a.ms || byOrder(a.card, b.card)).slice(0, TOP);
   const stateById = new Map(states.map((s) => [s.id, s]));
-  return { coming, days, streak, week, words: progress(cards, stateById, kinds), missed, slow };
+  const { steps, bad } = replay(states, log);
+  const ends = days.map((d, i) => (i < BACK - 1 ? days[i + 1].day : now + 1));
+  const unknown = knownByDay(cards, steps, bad, kinds, ends, days);
+  return { coming, days, streak, week, words: progress(cards, stateById, kinds), missed, slow, unknown };
+}
+
+/**
+ * Each item's schedule rebuilt from the answer log: its scheduled answers (not Practice again or Flashcards) replayed in
+ * order through the scheduler from a new state, exactly as the app gave them. steps: Map item → [{ at, review }]
+ * (after each answer: past its learning steps or not), for items whose replay ends at their saved state (state, reps
+ * and lapses). bad: the items whose replay doesn't (a saved state with no answers behind it, an old or hand-made
+ * backup): their past isn't known.
+ */
+export function replay(states, log) {
+  const byKey = new Map();
+  for (const l of log) {
+    if (!scheduled(l)) continue;
+    const list = byKey.get(l.key);
+    if (list) list.push(l); else byKey.set(l.key, [l]);
+  }
+  const steps = new Map(), bad = new Set();
+  for (const s of states) {
+    const ls = (byKey.get(s.id) || []).sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+    let r = ls.length ? freshState(s.card, s.kind, ls[0].at) : null;
+    const line = [];
+    try {
+      for (const l of ls) { r = rate(r, l.rating, l.at); line.push({ at: l.at, review: r.state === REVIEW }); }
+    } catch { r = null; }
+    if (r && r.state === s.state && r.reps === s.reps && r.lapses === s.lapses) steps.set(s.id, line);
+    else bad.add(s.id);
+  }
+  return { steps, bad };
+}
+
+/**
+ * Fills days[i].mastered and .learning: the words in each at ends[i], by the kinds switched on (a word is mastered when
+ * every kind is past its learning steps, as in wordStatus). Returns how many words were left out (a bad item).
+ */
+function knownByDay(cards, steps, bad, kinds, ends, days) {
+  for (const d of days) { d.mastered = 0; d.learning = 0; }
+  let unknown = 0;
+  for (const c of cards) {
+    const keys = kinds.map((k) => `${c.id}:${k}`);
+    if (keys.some((k) => bad.has(k))) { unknown++; continue; }
+    const lines = keys.map((k) => steps.get(k) || []);
+    if (lines.every((l) => !l.length)) continue;
+    const at = lines.map(() => -1); // each line's last answer before the day's end
+    ends.forEach((end, i) => {
+      let started = false, all = true;
+      lines.forEach((l, j) => {
+        while (at[j] + 1 < l.length && l[at[j] + 1].at < end) at[j]++;
+        if (at[j] < 0) all = false;
+        else { started = true; if (!l[at[j]].review) all = false; }
+      });
+      if (started) days[i][all ? 'mastered' : 'learning']++;
+    });
+  }
+  return unknown;
 }
 
 /** The words to practise from a report: the most missed, then the slow ones not already in. */

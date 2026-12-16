@@ -224,7 +224,8 @@ h2.section { margin: 20px 0 0; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 0 8px; font-size: 0.8rem; color: var(--text-2); }
 .legend .key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
 .c-done, .c-right { background: var(--ok); }
-.c-due, .c-started { background: var(--accent); }
+.c-due, .c-learning { background: var(--accent); }
+.c-mastered { background: var(--ok); }
 .c-missed { background: var(--bad); }
 .trouble .w { font-size: 1.05rem; }
 .card h3 { font-size: 0.9rem; font-weight: 600; color: var(--text-2); margin: 14px 0 4px; }

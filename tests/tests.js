@@ -16,7 +16,7 @@ import { swipeVerdict, watchSwipe, SWIPE_MIN, TAP_MAX } from '../js/swipe.js';
 import {
   REVIEW, ROUND, wordStatus, progress, studySets, setCards, shuffled, learnRound, meaningText, meaningChoices,
   flashStart, flashCard, flashDone, flashAnswer, flashUndo, flashKeepGoing, practiceOrder, practiceItems, practiceNext,
-  report, troubleWords, AHEAD, BACK, SLOW,
+  report, troubleWords, replay, AHEAD, BACK, SLOW,
 } from '../js/study.js';
 
 const out = document.getElementById('out');
@@ -594,6 +594,39 @@ async function run() {
     const noToday = report({ cards, states, log: log.filter((l) => l.at < dayStart(T0) - 10 * MIN), settings: meanOnly, now: T0 });
     ok(noToday.streak === 1 && noToday.coming[0].done === 0, 'before today’s first answer the streak runs to yesterday: ' + noToday.streak);
     ok(report({ cards, states: [], log: [], settings: meanOnly, now: T0 }).streak === 0, 'no answers: no streak');
+  });
+
+  await test('progress 0.9.1: words known each day, rebuilt by replaying the answers; a mismatch is left out, not guessed', () => {
+    const cards = deck(5);
+    const meanOnly = sanitizeSettings({ spell: false });
+    let n = 0;
+    const log = [];
+    const states = new Map();
+    // answers given the way the app gives them: rate() from a new state, the same time in the log
+    const give = (card, rating, at, via = 'today') => {
+      const key = card + ':mean';
+      log.push({ id: 'a' + String(n++).padStart(3, '0'), key, at, rating, mistakes: [], answer: '', via });
+      if (via === 'practice' || via === 'flash') return; // never touch the schedule
+      states.set(key, rate(states.get(key) || freshState(card, 'mean', at), rating, at));
+    };
+    give('w0', GOOD, T0 - 3 * DAY); give('w0', GOOD, T0 - 3 * DAY + MIN); // mastered three days ago
+    give('w0', AGAIN, T0 - DAY); // forgotten yesterday: learning again
+    give('w0', AGAIN, T0 - 30 * MIN, 'practice'); give('w0', GOOD, T0 - 20 * MIN, 'flash'); // not scheduled: no effect
+    give('w1', GOOD, T0 - 2 * DAY); // started two days ago, still learning
+    give('w3', AGAIN, T0 - 10 * MIN, 'practice'); // never scheduled: not started
+    const w2 = { ...freshState('w2', 'mean', T0 - DAY), state: REVIEW, reps: 3 }; // a saved state with no answers behind it
+    const all = [...states.values(), w2];
+    const { steps, bad } = replay(all, log);
+    ok(steps.get('w0:mean').length === 3 && steps.get('w0:mean').map((x) => x.review).join() === 'false,true,false', 'w0: learning, mastered, then forgotten: ' + JSON.stringify(steps.get('w0:mean')));
+    ok(bad.size === 1 && bad.has('w2:mean'), 'no answers behind a saved state: its past is unknown');
+    const tampered = all.map((s) => (s.id === 'w1:mean' ? { ...s, reps: s.reps + 1 } : s));
+    ok(replay(tampered, log).bad.has('w1:mean'), 'a saved state that doesn’t match its answers is left out');
+    const r = report({ cards, states: all, log, settings: meanOnly, now: T0 });
+    const at = (back) => { const d = r.days[BACK - 1 - back]; return `${d.mastered}/${d.learning}`; };
+    ok(at(4) === '0/0' && at(3) === '1/0' && at(2) === '1/1' && at(1) === '0/2' && at(0) === '0/2', 'mastered/learning by day, 4 days ago to today: ' + [4, 3, 2, 1, 0].map(at).join(' '));
+    ok(r.unknown === 1, 'the word whose past is unknown is counted as left out');
+    const both = sanitizeSettings({});
+    ok(report({ cards, states: all, log, settings: both, now: T0 }).days[BACK - 1].mastered === 0, 'with Writing on too, a word needs both ways mastered');
   });
 
   await test('records 0.8.0: answers keep where, how and how long; Practice and Flashcards never count as scheduled work', () => {

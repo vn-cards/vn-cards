@@ -668,8 +668,9 @@ async function renderProgress() {
   const each = columnChart(d.map((x) => ({ parts: [['c-right', x.right], ['c-missed', x.missed]] })),
     `Answers each day for the last ${BACK} days: ${sum(answers)} in all, ${sum(d.map((x) => x.missed))} missed.`,
     [shortDay(d[0].day), 'Today']);
-  const started = columnChart(d.map((x) => ({ parts: [['c-started', x.started]] })),
-    `Words started each day for the last ${BACK} days: ${sum(d.map((x) => x.started))} in all.`,
+  const weekAgo = d[d.length - 8];
+  const known = columnChart(d.map((x) => ({ parts: [['c-mastered', x.mastered], ['c-learning', x.learning]] })),
+    `Words known at the end of each day for the last ${BACK} days: today ${last.mastered} mastered and ${last.learning} learning; a week ago ${weekAgo.mastered} mastered and ${weekAgo.learning} learning.`,
     [shortDay(d[0].day), 'Today']);
   const pct = rep.week.answers ? `${Math.round((100 * rep.week.right) / rep.week.answers)}%` : '–';
 
@@ -692,9 +693,12 @@ async function renderProgress() {
       h('h2', { text: 'Words' }),
       progressBar(rep.words),
       h('p', { class: 'muted', text: countsWords(rep.words) }),
-      started,
-      legend(['c-started', 'words started']),
-      h('p', { class: 'hint', text: `${plural(sum(d.slice(-7).map((x) => x.started)), 'word')} started in the last 7 days, ${sum(d.map((x) => x.started))} in the last ${BACK}.` })),
+      h('h3', { text: 'Words known, day by day' }),
+      known,
+      legend(['c-mastered', 'mastered'], ['c-learning', 'learning']),
+      h('p', { text: `A week ago: ${weekAgo.mastered} mastered · ${weekAgo.learning} learning.` }),
+      h('p', { class: 'hint', text: `${plural(sum(d.slice(-7).map((x) => x.started)), 'word')} started in the last 7 days, ${sum(d.map((x) => x.started))} in the last ${BACK}. Each day’s count is rebuilt from your answers, so a word you forgot shows as learning again until you relearn it.`
+        + (rep.unknown ? ` ${plural(rep.unknown, 'word')} left out: ${rep.unknown === 1 ? 'its' : 'their'} saved progress doesn’t match ${rep.unknown === 1 ? 'its' : 'their'} answers (for example, restored from an old backup).` : '') })),
     h('div', { class: 'card' },
       h('div', { class: 'top' }, h('h2', { text: 'Trouble words' }), h('span', { text: `last ${BACK} days` })),
       h('h3', { text: 'Most missed' }),
