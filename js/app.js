@@ -13,7 +13,7 @@ import {
 import { check, clean, plain, codeLabel, spellingChoices } from './viet.js';
 import { AGAIN, HARD, GOOD, EASY, rate, preview, spanWords, buildSession, requeue, freshState, nextDue, slips, lists } from './srs.js';
 import { cardsFromCsv, planImport, planSync, toCsv } from './csv.js';
-import { MASTER, PROGRESS, repoName, keyOf, readMaster, writeProgress, needsReview, digest } from './cloud.js';
+import { MASTER, PROGRESS, repoName, keyOf, readMaster, readProgress, writeProgress, progressSummary, needsReview, digest, markOf } from './cloud.js';
 import { SAMPLE, SAMPLE_TAG } from './sample.js';
 import { watchVoices, currentVoice, say } from './speak.js';
 import { watchSwipe, SWIPE_MIN } from './swipe.js';
@@ -213,9 +213,12 @@ async function renderSets() {
       progressBar(st),
       h('small', { text: countsWords(st) })))));
   const waiting = app.cloudPending ? h('div', { class: 'card row between' },
-    h('p', { class: 'grow', text: 'Your list has an update that deletes words or needs a look.' }),
+    h('p', { class: 'grow', text: 'Your list has an update that waits for you to look at it first.' }),
     h('button', { type: 'button', class: 'primary', onclick: reviewCloud }, 'Review')) : null;
-  setView(top, waiting, today, list,
+  const clash = (await cloudState()).clash ? h('div', { class: 'card row between' },
+    h('p', { class: 'grow', text: 'The progress saved in your repository is from another device or an earlier install: choose which to keep.' }),
+    h('a', { class: 'btn primary', href: '#settings' }, 'Choose')) : null;
+  setView(top, clash, waiting, today, list,
     sets.length > MAX_LISTS ? h('p', { class: 'hint', text: `Showing ${MAX_LISTS} of ${sets.length} sets.` }) : null,
     h('p', { class: 'hint', text: 'A set is a list: a tag on your cards. Add words or import a list on the Cards tab.' }));
 }
@@ -1141,10 +1144,11 @@ async function syncCsv(f) {
 }
 
 /** A list's text → { read (csv.cardsFromCsv's result), p (csv.planSync's plan), inStep, notes } or { error }. */
-async function syncPlan(text) {
+async function syncPlan(text, baseText = null) {
   const read = cardsFromCsv(text);
   if (!read.header || !read.cards.length) return { error: 'Sync needs a list file with a header row (vi, en, note, tags) and at least one word.' };
-  const p = planSync((await db.all('cards')).sort(byOrder), read.cards, read.cols);
+  const existing = (await db.all('cards')).sort(byOrder);
+  const p = planSync(existing, read.cards, read.cols, baseText === null ? null : cardsFromCsv(baseText).cards);
   const n = p.counts;
   const inStep = !p.add.length && !n.spelling && !n.meaning && !n.note && !n.clearMeaning && !n.clearNote && !n.lists && !p.order && !n.remove;
   // things worth knowing even when nothing changes
@@ -1154,7 +1158,7 @@ async function syncPlan(text) {
     read.skipped ? `Left out: ${read.skipped} unreadable.` : '',
     read.cut ? CUT_NOTE : '',
   ].filter(Boolean);
-  return { read, p, inStep, notes };
+  return { read, p, inStep, notes, size: existing.length };
 }
 
 /** The confirm text for a plan: what it adds, changes, clears and deletes. name: the list file's name. */
@@ -1199,9 +1203,11 @@ async function applySync({ p }, label) {
 
 // ---------- cloud sync (cloud.js): off until an access key is added in Settings ----------
 const CLOUD_EVERY = 5 * 60 * 1000; // coming back to the app syncs again at most this often
-const CLOUD_AFTER_ANSWER = 45 * 1000; // progress goes up this long after the last answer
+const CLOUD_AFTER_ANSWER = 5 * 60 * 1000; // progress goes up this long after the last answer (and when the app is put away)
 const PRACTICE = ['review', 'learn', 'flash'];
 const routeKey = () => (location.hash.slice(1) || 'sets').split('/')[0];
+const when = (t) => (t ? new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'at an unknown time');
+const errorWords = (e) => (e && e.name === 'AbortError' ? 'GitHub didn’t answer in time.' : String((e && e.message) || e).slice(0, 300));
 
 /** The saved repository and key, checked again (a stored value is untrusted too), or null when sync is off. */
 async function cloudSetup() {
@@ -1211,71 +1217,105 @@ async function cloudSetup() {
 }
 
 const cloudState = async () => { const s = await db.getKv('cloudState', null); return s && typeof s === 'object' ? s : {}; };
+/** The list as it was last applied here (planSync's base), or null: none since connecting. */
+const cloudBase = async () => { const t = await db.getKv('cloudBase', null); return typeof t === 'string' ? t : null; };
+
+/** Run fn holding the sync lock (so it can't cross a sync under way); false, with a word, if a sync holds it. */
+async function cloudLocked(fn) {
+  if (app.cloudBusy) { toast('Cloud sync is busy: try again in a moment.', 4000); return false; }
+  app.cloudBusy = true;
+  try { return (await fn()) !== false; } finally { app.cloudBusy = false; }
+}
 
 /**
  * Bring the list in and send progress out. auto: on opening, coming back or coming online (quiet unless something
- * changes); otherwise Sync now (says what happened). Never while practising: it waits for the next page. A list update
- * that deletes words or looks wrong (cloud.needsReview) is not applied by itself: it waits in app.cloudPending for a
- * tap (Sets page, Settings); Sync now asks right away.
+ * changes); otherwise Sync now (says what happened). Never while practising: it waits for the next page. Only what
+ * the list changed since it was last applied comes in (planSync's base), and an update that deletes words or is big
+ * (cloud.needsReview) waits in app.cloudPending for a tap (Sets page, Settings); Sync now asks right away.
  */
 async function cloudSync(auto) {
-  if (app.cloudBusy) return;
-  const setup = await cloudSetup();
-  if (!setup || (auto && navigator.onLine === false)) return;
-  if (auto && PRACTICE.includes(routeKey())) { app.cloudDue = true; return; }
-  app.cloudBusy = true;
-  app.cloudDue = false;
-  app.cloudLast = Date.now();
-  const state = await cloudState();
-  let changed = false, review = false;
+  if (app.cloudBusy) { if (!auto) toast('Already syncing…', 3000); return; }
+  app.cloudBusy = true; // before any wait, so two wake-ups can't both start a sync
+  let changed = false, review = false, state;
   try {
-    const text = await readMaster(setup, app.cloudFetch);
-    const plan = await syncPlan(text);
-    if (plan.error) throw new Error(`${MASTER}: ${plan.error}`);
-    app.cloudPending = null;
-    if (!plan.inStep) {
-      if (needsReview(plan.p, plan.read)) { app.cloudPending = { text }; review = !auto; }
-      else changed = await applySync(plan, 'From your list');
+    const setup = await cloudSetup();
+    if (!setup || (auto && navigator.onLine === false)) return;
+    if (auto && PRACTICE.includes(routeKey())) { app.cloudDue = true; return; }
+    app.cloudDue = false;
+    app.cloudLast = Date.now();
+    state = await cloudState();
+    try {
+      const text = await readMaster(setup, app.cloudFetch);
+      const base = await cloudBase();
+      const plan = await syncPlan(text, base);
+      if (plan.error) throw new Error(`${MASTER}: ${plan.error}`);
+      app.cloudPending = null;
+      if (plan.inStep) await db.setKv('cloudBase', text);
+      else if (needsReview(plan.p, plan.read, { first: base === null, size: plan.size })) { app.cloudPending = { text }; review = !auto; }
+      else if ((changed = await applySync(plan, 'From your list'))) await db.setKv('cloudBase', text);
+      await cloudSend(setup, state);
+      state.ok = Date.now();
+      state.error = '';
+      if (!auto && !changed && !review) {
+        toast(state.clash ? 'Your saved progress needs a choice: see Cloud sync in Settings.'
+          : app.cloudPending ? 'A list update is waiting for you to review it.' : 'In step with your list. Progress saved.', 5000);
+      }
+    } catch (e) {
+      state.error = errorWords(e);
+      state.errorAt = Date.now();
+      if (!auto) toast(`Cloud sync: ${state.error}`, 8000);
     }
-    await cloudSend(setup, state);
-    state.ok = Date.now();
-    state.error = '';
-    if (!auto && !changed && !review) toast(app.cloudPending ? 'A list update is waiting for you to review it.' : 'In step with your list. Progress saved.', 4000);
-  } catch (e) {
-    state.error = e && e.name === 'AbortError' ? 'GitHub didn’t answer in time.' : String((e && e.message) || e).slice(0, 300);
-    state.errorAt = Date.now();
-    if (!auto) toast(`Cloud sync: ${state.error}`, 8000);
-  } finally {
     await db.setKv('cloudState', state);
-    app.cloudBusy = false;
-  }
+  } finally { app.cloudBusy = false; }
   if (review) await reviewCloud();
-  else if (changed || app.cloudPending || !auto) {
+  else if (changed || app.cloudPending || state.clash || !auto) {
     if (['sets', 'today', 'settings'].includes(routeKey())) route(); // pages with no typing in progress
   }
 }
 
-/** Send the progress (a backup) if it changed since it was last sent. state: cloudState(), updated in place. */
+/**
+ * Send the progress (a backup) if it changed since it was last sent. state: cloudState(), updated in place. Never
+ * writes over a version this device hasn't seen: if the saved file is another device's (or an earlier install's),
+ * state.clash is set and nothing more is sent until the user chooses (Settings).
+ */
 async function cloudSend(setup, state) {
+  if (state.clash) return;
   const dump = await db.dump();
   const mark = await digest(makeBackup(dump, 0)); // the same records give the same mark (the date is fixed)
   if (mark === state.mark) return;
-  state.sha = await writeProgress(setup, makeBackup(dump), typeof state.sha === 'string' ? state.sha : '', app.cloudFetch);
+  const text = makeBackup(dump);
+  const ours = [state.mark, state.trying].filter((x) => typeof x === 'string' && x); // what this device saved, or tried to
+  state.trying = mark;
+  let r = await writeProgress(setup, text, typeof state.sha === 'string' ? state.sha : '', app.cloudFetch);
+  if (r.clash) {
+    const there = await readProgress(setup, app.cloudFetch);
+    if (!there) r = await writeProgress(setup, text, '', app.cloudFetch); // the file was deleted: start it again
+    else {
+      const was = await markOf(there.text);
+      if (was === mark) r = { sha: there.sha }; // already there (a reply that got lost)
+      else if (was && ours.includes(was)) r = await writeProgress(setup, text, there.sha, app.cloudFetch); // this device's own
+      else { state.clash = { sha: there.sha, ...progressSummary(there.text) }; return; }
+    }
+    if (r.clash) throw new Error(`${PROGRESS} changed on GitHub while saving; it will be tried again.`);
+  }
+  state.sha = r.sha;
   state.mark = mark;
   state.sent = Date.now();
+  delete state.trying;
 }
 
 /** Progress only, after practice: quiet; a failure is noted in Settings. */
 async function cloudSendSoon() {
   app.cloudTimer = null;
-  if (app.cloudBusy) return;
-  const setup = await cloudSetup();
-  if (!setup || navigator.onLine === false) return;
+  if (app.cloudBusy) { cloudAfterAnswer(); return; } // a sync is under way: try again later
   app.cloudBusy = true;
-  const state = await cloudState();
-  try { await cloudSend(setup, state); state.error = ''; } catch (e) { state.error = String((e && e.message) || e).slice(0, 300); state.errorAt = Date.now(); }
-  await db.setKv('cloudState', state);
-  app.cloudBusy = false;
+  try {
+    const setup = await cloudSetup();
+    if (!setup || navigator.onLine === false) return;
+    const state = await cloudState();
+    try { await cloudSend(setup, state); state.error = ''; } catch (e) { state.error = errorWords(e); state.errorAt = Date.now(); }
+    await db.setKv('cloudState', state);
+  } finally { app.cloudBusy = false; }
 }
 
 /** After an answer is saved: send progress once answering has paused. */
@@ -1288,10 +1328,79 @@ function cloudAfterAnswer() {
 async function reviewCloud() {
   const pend = app.cloudPending;
   if (!pend) return;
-  const plan = await syncPlan(pend.text);
-  if (plan.error || plan.inStep) { app.cloudPending = null; toast(plan.error || 'Already in step with your list.', 4000); route(); return; }
+  const plan = await syncPlan(pend.text, await cloudBase());
+  if (plan.error || plan.inStep) {
+    app.cloudPending = null;
+    if (plan.inStep) await db.setKv('cloudBase', pend.text);
+    toast(plan.error || 'Already in step with your list.', 4000);
+    route();
+    return;
+  }
   if (!confirm(syncSay(plan, MASTER))) return;
-  if (await applySync(plan, 'Synced')) { app.cloudPending = null; route(); }
+  if (await applySync(plan, 'Synced')) { app.cloudPending = null; await db.setKv('cloudBase', pend.text); route(); }
+}
+
+/**
+ * Replace this device's cards, practice states and answers with the progress saved in the repository (after a
+ * confirm). Settings here stay. Used on a new or emptied device, or to settle a clash. true if it was done.
+ */
+async function cloudUseSaved() {
+  let done = false;
+  await cloudLocked(async () => {
+    const setup = await cloudSetup();
+    if (!setup) return;
+    const s = await cloudState();
+    let there, read;
+    try {
+      there = await readProgress(setup, app.cloudFetch);
+      if (there) read = readBackup(there.text);
+    } catch (e) { toast(`Cloud sync: ${errorWords(e)}`, 8000); return; }
+    if (!there) {
+      delete s.clash;
+      await db.setKv('cloudState', s);
+      toast(`There is no ${PROGRESS} in your repository now.`, 5000);
+      return;
+    }
+    const info = progressSummary(there.text);
+    const [cards, states, log] = await Promise.all([db.all('cards'), db.all('states'), db.all('log')]);
+    const mine = cards.length || log.length
+      ? `\n\nEverything here (${plural(cards.length, 'word')}, ${plural(log.length, 'answer')}) is replaced by it. To keep a copy, cancel and use Back up now first.`
+      : '';
+    if (!confirm(`Bring the progress saved in your repository ${when(info.at)} onto this device: ${plural(info.words, 'word')}, ${plural(info.answers, 'answer')}?${mine}`)) return;
+    const ops = [
+      ...cards.map((r) => ({ store: 'cards', del: r.id })), ...states.map((r) => ({ store: 'states', del: r.id })), ...log.map((r) => ({ store: 'log', del: r.id })),
+      ...['cards', 'states', 'log'].flatMap((n) => read.stores[n].map((r) => ({ store: n, put: r }))),
+    ];
+    if (!(await write(ops, 'Couldn’t bring it over'))) return;
+    s.sha = there.sha;
+    s.mark = await digest(makeBackup(await db.dump(), 0));
+    delete s.clash;
+    delete s.trying;
+    await db.setKv('cloudState', s);
+    await db.batch([{ store: 'kv', del: 'cloudBase' }]); // the list is compared afresh: changes to words here wait for a tap
+    toast(`Brought over: ${plural(read.stores.cards.length, 'word')}, ${plural(read.stores.log.length, 'answer')}.`, 5000);
+    done = true;
+  });
+  return done;
+}
+
+/** Settle a clash the other way: this device's progress is saved over the copy in the repository (after a confirm). */
+async function cloudKeepMine() {
+  await cloudLocked(async () => {
+    const setup = await cloudSetup();
+    const s = await cloudState();
+    if (!setup || !s.clash) return;
+    const [cards, log] = await Promise.all([db.all('cards'), db.all('log')]);
+    if (!confirm(`Save this device’s progress (${plural(cards.length, 'word')}, ${plural(log.length, 'answer')}) over the copy saved in your repository ${when(s.clash.at)} (${plural(s.clash.words || 0, 'word')}, ${plural(s.clash.answers || 0, 'answer')})? GitHub keeps the older copy in the repository’s history.`)) return;
+    s.sha = typeof s.clash.sha === 'string' ? s.clash.sha : '';
+    s.mark = '';
+    delete s.clash;
+    try { await cloudSend(setup, s); s.error = ''; toast(s.clash ? 'It changed again meanwhile: choose again.' : 'Progress saved.', 5000); } catch (e) {
+      s.error = errorWords(e); s.errorAt = Date.now(); toast(`Cloud sync: ${s.error}`, 8000);
+    }
+    await db.setKv('cloudState', s);
+  });
+  route();
 }
 
 /** Settings: connect (repository + key), or the state of sync with Sync now / Disconnect. */
@@ -1303,51 +1412,64 @@ async function cloudCard() {
     const key = h('input', { type: 'password', id: 'c-key', placeholder: 'github_pat_…', autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
     const go = h('button', { type: 'button', class: 'primary', onclick: () => cloudConnect(go, repo, key) }, 'Connect');
     return h('div', { class: 'card form' }, head,
-      h('p', { class: 'hint', text: `Optional. Keep your word list (${MASTER}) and your progress in a private GitHub repository you own. ${APP} then reads the list when it opens and applies new words and changes by itself (deleting words waits for you), and saves your progress there (${PROGRESS}, a full backup).` }),
+      h('p', { class: 'hint', text: `Optional. Keep your word list (${MASTER}) and your progress in a private GitHub repository you own. ${APP} then reads the list when it opens and applies what changed in it by itself (deletes and big changes wait for you), and saves your progress there (${PROGRESS}, a full backup).` }),
       h('label', { class: 'field' }, h('span', { text: 'Repository' }), repo),
-      h('label', { class: 'field' }, h('span', { text: 'Access key: a fine-grained key for that repository only, with Contents read and write' }), key),
+      h('label', { class: 'field' }, h('span', { text: 'Access key: a fine-grained key made for this one repository only, with Contents read and write' }), key),
       go,
       h('p', { class: 'hint', text: `The key stays on this device: it is never put in a backup, and ${APP} sends it only to GitHub (api.github.com).` }));
   }
   const s = await cloudState();
-  const when = (t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const status = s.error && (!s.ok || s.errorAt > s.ok) ? `Last try ${when(s.errorAt)}: ${s.error}`
     : s.ok ? `Last sync: ${when(s.ok)}.${s.sent ? ` Progress saved ${when(s.sent)}.` : ''}` : 'Not synced yet.';
+  const sync = h('button', { type: 'button', onclick: async () => { sync.disabled = true; await cloudSync(false); sync.disabled = false; } }, 'Sync now');
+  const clash = s.clash ? [
+    h('p', { class: 'hint', text: `Your repository holds progress saved ${when(s.clash.at)} (${plural(s.clash.words || 0, 'word')}, ${plural(s.clash.answers || 0, 'answer')}) by another device or an earlier install. This device’s progress isn’t saved there until you choose which to keep.` }),
+    h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'primary', onclick: async () => { if (await cloudUseSaved()) { route(); await cloudSync(false); } } }, 'Use the saved progress here'),
+      h('button', { type: 'button', onclick: cloudKeepMine }, 'Keep this device’s')),
+  ] : null;
   return h('div', { class: 'card' }, head,
     h('p', { class: 'muted', text: `Connected to ${setup.repo}.` }),
     h('p', { class: 'hint', text: status }),
-    app.cloudPending ? h('p', { class: 'hint', text: 'A list update is waiting: it deletes words or needs a look.' }) : null,
+    clash,
+    app.cloudPending ? h('p', { class: 'hint', text: 'A list update is waiting for you to look at it first (it deletes words, changes many, or is the first since connecting).' }) : null,
     h('div', { class: 'row' },
       app.cloudPending ? h('button', { type: 'button', class: 'primary', onclick: reviewCloud }, 'Review the list update') : null,
-      h('button', { type: 'button', onclick: (e) => { e.currentTarget.disabled = true; cloudSync(false); } }, 'Sync now'),
+      sync,
       h('button', { type: 'button', onclick: cloudDisconnect }, 'Disconnect')),
-    h('p', { class: 'hint', text: `Syncs when ${APP} opens or comes back (at most every 5 minutes), and saves progress shortly after you practise.` }));
+    h('p', { class: 'hint', text: `Syncs when ${APP} opens or comes back (at most every 5 minutes), and saves progress when you put it away or a few minutes after you practise.` }));
 }
 
 /** Check the repository and key against GitHub (reading the list), then save them and sync. */
 async function cloudConnect(btn, repoInput, keyInput) {
   const repo = repoName(repoInput.value), key = keyOf(keyInput.value);
   if (!repo) { toast('Repository: owner/name, like my-name/my-words.', 6000); return; }
-  if (!key) { toast('Access key: a fine-grained key, starting github_pat_. (A classic key, ghp_…, reaches every repository: not accepted.)', 8000); return; }
+  if (!key) { toast('Access key: a fine-grained key, starting github_pat_. Classic keys (ghp_…) aren’t accepted.', 8000); return; }
+  if (app.cloudBusy) { toast('Cloud sync is busy: try again in a moment.', 4000); return; }
   btn.disabled = true;
+  let there = null;
   try {
     await readMaster({ repo, key }, app.cloudFetch);
+    there = await readProgress({ repo, key }, app.cloudFetch);
   } catch (e) {
-    toast(e && e.name === 'AbortError' ? 'GitHub didn’t answer in time.' : String((e && e.message) || e), 8000);
+    toast(errorWords(e), 8000);
     btn.disabled = false;
     return;
   }
+  await db.batch([{ store: 'kv', del: 'cloudBase' }]);
   await db.setKv('cloud', { repo, key });
   await db.setKv('cloudState', {});
   keyInput.value = '';
   toast(`Connected to ${repo}.`, 3000);
+  // nothing practised here yet (a new or emptied device): offer the saved progress before the list comes in
+  if (there && !(await db.all('log')).length) await cloudUseSaved();
   await cloudSync(false);
   route();
 }
 
 async function cloudDisconnect() {
   if (!confirm(`Stop cloud sync on this device? The key is removed from ${APP}; your repository and everything here stay as they are. (To cancel the key itself, delete it on GitHub.)`)) return;
-  await db.batch([{ store: 'kv', del: 'cloud' }, { store: 'kv', del: 'cloudState' }]);
+  if (!(await cloudLocked(() => db.batch(['cloud', 'cloudState', 'cloudBase'].map((k) => ({ store: 'kv', del: k })))))) return;
   app.cloudPending = null;
   toast('Cloud sync is off on this device.', 4000);
   route();

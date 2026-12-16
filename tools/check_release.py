@@ -52,11 +52,15 @@ HTML_BAN = [r"<(?:iframe|frame|object|embed|base|form)\b", r"http-equiv=[\"']?re
 REFERRER = '<meta name="referrer" content="no-referrer">'
 CSP_ALLOWED = {
     "default-src": {"'none'"}, "script-src": {"'self'"}, "style-src": {"'self'"}, "img-src": {"'self'"},
-    "connect-src": {"'self'", "https://api.github.com"}, "worker-src": {"'self'"}, "manifest-src": {"'self'"},
+    "connect-src": {"'self'", "https://api.github.com/repos/"}, "worker-src": {"'self'"}, "manifest-src": {"'self'"},
     "base-uri": {"'none'"}, "form-action": {"'none'"}, "object-src": {"'none'"},
 }
 CSP_REQUIRED = {"default-src", "script-src", "connect-src", "base-uri", "form-action", "object-src"}
-OK_URLS = {"http://www.w3.org/2000/svg", "https://api.github.com"}  # api.github.com: optional cloud sync (js/cloud.js)
+OK_URLS = {"http://www.w3.org/2000/svg"}
+# GitHub's API, for the optional cloud sync: named only where it is used (cloud.js) and allowed (the CSP, repository paths only)
+FILE_URLS = {"js/cloud.js": {"https://api.github.com"}, "index.html": {"https://api.github.com/repos/"}}
+# something shaped like a GitHub access key (fine-grained github_pat_..., or classic ghp_ / gho_ / ghu_ / ghs_ / ghr_)
+KEY_LIKE = re.compile(r"github_pat_[A-Za-z0-9_]{20,}|\bgh[pousr]_[A-Za-z0-9]{20,}")
 OK_EMAILS = {"noreply@anthropic.com"}
 
 
@@ -150,6 +154,8 @@ def main() -> int:
     home_path = re.compile(r"(?:[A-Za-z]:)?[\\/]+(?:Users|home)[\\/]+[A-Za-z0-9._ -]+[\\/]", re.I)
     email = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
     for f, t in texts.items():
+        if KEY_LIKE.search(t):  # every text file: an access key must never be published
+            errors.append(f"something shaped like a GitHub access key in {f}")
         for s in never:  # every text file, third-party ones included
             if re.search(r"(?<![A-Za-z0-9])" + re.escape(s) + r"(?![A-Za-z0-9])", t, re.I):
                 errors.append(f"blocked personal string in {f}")
@@ -170,7 +176,7 @@ def main() -> int:
     for f in pages:
         t = texts[f]
         for u in re.findall(r"(?:https?|wss?|ftp)://[^\s'\"`)]+", t, re.I):
-            if u.rstrip(";") not in OK_URLS:  # a CSP source list ends a source with ';'
+            if u.rstrip(";") not in OK_URLS | FILE_URLS.get(f, set()):  # a CSP source list ends a source with ';'
                 errors.append(f"outside address in {f}: {u}")
         if re.search(r"""(?:src=|href=|url\(|['"`])\s*//[A-Za-z0-9]""", t):
             errors.append(f"protocol-relative (//host) address in {f}")

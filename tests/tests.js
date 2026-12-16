@@ -9,7 +9,7 @@ import { makeBackup, readBackup, SANITIZE, BACKUP_KIND, BACKUP_FORMAT, sanitizeS
 import { check, analyze, syllables, plain, variants, sameSpelling, codeLabel, retone, letterSwaps, spellingChoices } from '../js/viet.js';
 import { AGAIN, HARD, GOOD, EASY, freshState, rate, preview, spanWords, dayStart, buildSession, requeue, slips, nextDue, lists } from '../js/srs.js';
 import { parseCsv, cardsFromCsv, planImport, planSync, toCsv } from '../js/csv.js';
-import { API, MASTER, PROGRESS, MAX_MASTER, repoName, keyOf, toBase64, fromBase64, readMaster, writeProgress, needsReview, trouble, digest } from '../js/cloud.js';
+import { API, MASTER, PROGRESS, MAX_MASTER, repoName, keyOf, toBase64, fromBase64, readMaster, readProgress, writeProgress, progressSummary, needsReview, trouble, digest, markOf } from '../js/cloud.js';
 import { SAMPLE } from '../js/sample.js';
 import { pickVoice } from '../js/speak.js';
 import { swipeVerdict, watchSwipe, SWIPE_MIN, TAP_MAX } from '../js/swipe.js';
@@ -543,7 +543,7 @@ async function run() {
     ok(p.add.length === 1 && p.add[0].vi === 'nhà' && p.add[0].order === 1 && p.add[0].tags.join('|') === 'D|E' && p.add[0].en === 'house', 'one new word, in file order, with every row\'s lists: ' + JSON.stringify(p.add));
     const b = p.update.find((c) => c.id === 'b');
     ok(b && b.vi === 'Xin chào' && b.en === 'hello' && b.note === 'said to elders' && b.tags.join('|') === 'B|D' && b.order === 0 && b.added === T0, 'a word here takes the file\'s text and lists, keeps its id: ' + JSON.stringify(b));
-    ok(JSON.stringify(p.counts) === JSON.stringify({ add: 1, spelling: 1, meaning: 1, note: 1, clearMeaning: 0, clearNote: 0, lists: 1, remove: 0 }) && !p.remove.length, 'counts ' + JSON.stringify(p.counts));
+    ok(JSON.stringify(p.counts) === JSON.stringify({ add: 1, spelling: 1, meaning: 1, note: 1, clearMeaning: 0, clearNote: 0, lists: 1, leave: 1, remove: 0 }) && !p.remove.length, 'counts ' + JSON.stringify(p.counts));
     const lists = Object.fromEntries(p.lists.map((l) => [l.tag, l.plus + '/' + l.minus]));
     ok(lists.A === '0/1' && lists.D === '2/0' && lists.E === '1/0' && !lists.B && !lists.C, 'list changes ' + JSON.stringify(lists));
     const a = p.update.find((c) => c.id === 'a'), c = p.update.find((x) => x.id === 'c');
@@ -635,23 +635,59 @@ async function run() {
     ok(needsReview(plan({}), read({})) === '' && needsReview(plan({ remove: 1 }), read({})) === 'deletes'
       && needsReview(plan({ clearMeaning: 6, clearNote: 5 }), read({})) === 'clears' && needsReview(plan({ clearNote: 10 }), read({})) === ''
       && needsReview(plan({}), read({ odd: ['-'] })) === 'marks' && needsReview(plan({}), read({ cut: true })) === 'cut', 'review rules');
+    ok(needsReview(plan({ meaning: 1 }), read({}), { first: true }) === 'first' && needsReview(plan({ leave: 1 }), read({}), { first: true }) === 'first'
+      && needsReview(plan({ add: 30 }), read({}), { first: true }) === '', 'first sync after connecting: a change to a word here waits; new words don\u2019t');
+    ok(needsReview(plan({ meaning: 20 }), read({}), { size: 100 }) === '' && needsReview(plan({ meaning: 21 }), read({}), { size: 100 }) === 'edits'
+      && needsReview(plan({ meaning: 57 }), read({}), { size: 1129 }) === '' && needsReview(plan({ note: 58 }), read({}), { size: 1129 }) === 'edits'
+      && needsReview(plan({ leave: 21 }), read({}), { size: 10 }) === 'lists' && needsReview(plan({ add: 500 }), read({})) === ''
+      && needsReview(plan({ add: 501 }), read({})) === 'adds', 'big updates wait: over max(20, 5%) edits or list leavings, over 500 new words');
+    // a saved file is recognised as this device's own, whatever its date; its summary is read safely
+    const mine = { kv: [], cards: [{ id: 'c1', vi: 'ăn' }], states: [], log: [{ id: 'l1' }, { id: 'l2' }] };
+    const saved = makeBackup(mine, Date.UTC(2026, 11, 15));
+    ok(await markOf(saved) === await digest(makeBackup(mine, 0)) && await markOf('not json') === '' && await markOf('[1]') === '', 'mark of a saved file');
+    const sum = progressSummary(saved);
+    ok(sum.words === 1 && sum.answers === 2 && sum.at === Date.UTC(2026, 11, 15) && progressSummary('{').words === 0, 'summary: ' + JSON.stringify(sum));
+  });
+
+  await test('cloud: only what the list changed since it was last applied comes in; an edit or a delete here stays', async () => {
+    const rows = (text) => cardsFromCsv(text).cards;
+    const all = ['vi', 'en', 'note', 'tags'];
+    const v1 = 'vi,en,note,tags\năn,to eat,,food\nuống,to drink,,food\nngủ,to sleep,,\n';
+    const here = [ // since v1 was applied: ăn's meaning edited here, a list added to uống here, ngủ deleted here
+      { id: 'a', vi: 'ăn', en: 'eat (mine)', note: '', tags: ['food'], order: 0 },
+      { id: 'b', vi: 'uống', en: 'to drink', note: '', tags: ['food', 'mine'], order: 1 },
+    ];
+    const p0 = planSync(here, rows(v1), all, rows(v1));
+    ok(!p0.add.length && !p0.update.length && p0.kept === 1, 'the list unchanged: nothing comes in, the edits and the delete stay: ' + JSON.stringify(p0.counts));
+    const p1 = planSync(here, rows(v1));
+    ok(p1.add.length === 1 && p1.counts.meaning === 1 && p1.counts.leave === 1, 'no base (a file picked by hand): the file wins, as before');
+    const v2 = 'vi,en,note,tags\năn,to eat,a verb,food\nuống,to drink (water),,food\nngủ,to sleep (at night),,\n';
+    const p2 = planSync(here, rows(v2), all, rows(v1));
+    const a = p2.update.find((c) => c.id === 'a'), b = p2.update.find((c) => c.id === 'b');
+    ok(a && a.en === 'eat (mine)' && a.note === 'a verb', 'ăn: the edit here stays, the new note comes in');
+    ok(b && b.en === 'to drink (water)' && b.tags.join() === 'food,mine', 'uống: the new meaning comes in, the list added here stays');
+    ok(p2.add.length === 1 && p2.add[0].vi === 'ngủ' && p2.kept === 0, 'ngủ: changed in the list, so it comes back');
+    const v3 = 'vi,en,note,tags,delete\năn,to eat,,food,x\nuống,to drink,,food,\n';
+    ok(planSync(here, rows(v3), [...all, 'del'], rows(v1)).counts.remove === 1, 'a delete mark still deletes');
   });
 
   await test('cloud: reads the list and writes progress through a stand-in GitHub, sending the key only there', async () => {
     const setup = { repo: 'o/r', key: 'github_pat_' + 'x'.repeat(40) };
     const base = `${API}/repos/o/r/contents/`;
     const seen = [];
-    let fileSha = ''; // progress.json on the stand-in ('' = not there yet)
+    let fileSha = '', fileText = ''; // progress.json on the stand-in ('' = not there yet)
     let master = 'vi,en\năn,to eat\n', masterStatus = 200;
     const res = (status, body) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
     const fake = async (url, init) => {
       seen.push({ url, init });
       if (url === base + MASTER) return res(masterStatus, masterStatus === 200 ? master : { message: 'no' });
       if (url === base + PROGRESS) {
-        if (init.method === 'GET') return fileSha ? res(200, { sha: fileSha }) : res(404, { message: 'Not Found' });
-        const want = fileSha, got = JSON.parse(init.body).sha || '';
+        if (init.method === 'GET' && !fileSha) return res(404, { message: 'Not Found' });
+        if (init.method === 'GET') return init.headers.Accept.includes('raw') ? res(200, fileText) : res(200, { sha: fileSha, content: '' });
+        const want = fileSha, put = JSON.parse(init.body), got = put.sha || '';
         if (got !== want) return res(want && !got ? 422 : 409, { message: 'sha' });
         fileSha = 'v' + seen.length;
+        fileText = fromBase64(put.content);
         return res(want ? 200 : 201, { content: { sha: fileSha } });
       }
       return res(404, {});
@@ -660,15 +696,22 @@ async function run() {
     const r0 = seen[0].init;
     ok(seen[0].url === base + MASTER && r0.method === 'GET' && r0.headers.Authorization === 'Bearer ' + setup.key && r0.headers.Accept === 'application/vnd.github.raw+json', 'asks for the file itself, with the key');
     ok(r0.redirect === 'error' && r0.credentials === 'omit' && r0.cache === 'no-store' && r0.referrerPolicy === 'no-referrer', 'no redirects, cookies, caching or referrer');
-    // first write creates the file; a stale or missing version is looked up and written over
+    // the first write creates the file; a version this device hasn't seen is never written over
+    ok(await readProgress(setup, fake) === null, 'no progress saved yet');
     const s1 = await writeProgress(setup, '{"a":1}', '', fake);
-    ok(s1 && s1 === fileSha, 'created: ' + s1);
+    ok(s1.sha && s1.sha === fileSha, 'created: ' + JSON.stringify(s1));
     const sent = JSON.parse(seen.at(-1).init.body);
     ok(fromBase64(sent.content) === '{"a":1}' && !('sha' in sent) && seen.at(-1).init.method === 'PUT', 'the progress, base64, no version');
-    const s2 = await writeProgress(setup, '{"a":2}', 'stale', fake);
-    ok(s2 === fileSha && s2 !== s1, 'a stale version: looked up, then written over');
-    const s3 = await writeProgress(setup, '{"a":3}', '', fake);
-    ok(s3 === fileSha && s3 !== s2, 'never seen here: looked up, then written over');
+    const c2 = await writeProgress(setup, '{"a":2}', 'stale', fake);
+    ok(c2.clash === true && fileText === '{"a":1}', 'a stale version: refused, nothing written over');
+    const c3 = await writeProgress(setup, '{"a":3}', '', fake);
+    ok(c3.clash === true && fileText === '{"a":1}', 'a version never seen here: refused too');
+    const s4 = await writeProgress(setup, '{"a":4}', fileSha, fake);
+    ok(s4.sha === fileSha && s4.sha !== s1.sha && fileText === '{"a":4}', 'the version seen here: written');
+    const got = await readProgress(setup, fake);
+    ok(got && got.sha === fileSha && got.text === '{"a":4}', 'reads the saved progress and its version');
+    ok(seen.some((x) => x.url === base + PROGRESS && x.init.method === 'GET' && x.init.headers.Accept === 'application/vnd.github.object+json'),
+      'asks for the version in the form GitHub serves past 1 MB');
     ok(seen.every((x) => x.url.startsWith(base) && x.init.headers.Authorization === 'Bearer ' + setup.key), 'every request goes to the one repository, with the key');
     // refusals become words
     masterStatus = 401;
