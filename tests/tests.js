@@ -9,6 +9,7 @@ import { makeBackup, readBackup, SANITIZE, BACKUP_KIND, BACKUP_FORMAT, sanitizeS
 import { check, analyze, syllables, plain, variants, sameSpelling, codeLabel, retone, letterSwaps, spellingChoices } from '../js/viet.js';
 import { AGAIN, HARD, GOOD, EASY, freshState, rate, preview, spanWords, dayStart, buildSession, requeue, slips, nextDue, lists } from '../js/srs.js';
 import { parseCsv, cardsFromCsv, planImport, planSync, toCsv } from '../js/csv.js';
+import { API, MASTER, PROGRESS, MAX_MASTER, repoName, keyOf, toBase64, fromBase64, readMaster, writeProgress, needsReview, trouble, digest } from '../js/cloud.js';
 import { SAMPLE } from '../js/sample.js';
 import { pickVoice } from '../js/speak.js';
 import { swipeVerdict, watchSwipe, SWIPE_MIN, TAP_MAX } from '../js/swipe.js';
@@ -337,8 +338,11 @@ async function run() {
       await a.batch([{ store: 'cards', put: card }, { store: 'states', put: state }, { store: 'log', put: { id: 'l1', key: 't1:spell', at: T0, rating: 3, mistakes: [], answer: 'bánh mì' } }]);
       await a.setKv('settings', { ...sanitizeSettings(null), newPerDay: 5 });
       await a.setKv('lastBackup', { at: 1 });
-      const back = readBackup(makeBackup(await a.dump()));
-      ok(back.count === 4 && back.skipped === 1, `count ${back.count} (card, state, log, settings), skipped ${back.skipped} (lastBackup)`);
+      await a.setKv('cloud', { repo: 'o/r', key: 'github_pat_' + 'k'.repeat(40) });
+      const file = makeBackup(await a.dump());
+      ok(!file.includes('lastBackup') && !file.includes('github_pat_'), 'device-only keys (lastBackup, the cloud key) are left out of the file');
+      const back = readBackup(file);
+      ok(back.count === 4 && back.skipped === 0, `count ${back.count} (card, state, log, settings), skipped ${back.skipped}`);
       await b.load(back.stores);
       ok((await b.get('cards', 't1')).vi === 'bánh mì', 'card restored');
       ok(JSON.stringify(await b.get('states', 't1:spell')) === JSON.stringify(state), 'state restored exactly');
@@ -607,6 +611,77 @@ async function run() {
     const big = cardsFromCsv('vi\n' + Array.from({ length: 20001 }, (_, i) => 'w' + i).join('\n'));
     ok(big.cut === true && big.cards.length === 19999, 'cut reported: ' + big.cards.length);
     ok(cardsFromCsv('vi\nmột\n').cut === false, 'a short file is not cut');
+  });
+
+  await test('cloud: repository names and keys are checked, text survives base64, a backup never holds the key', async () => {
+    ok(repoName('vn-cards/data') === 'vn-cards/data' && repoName(` ${['https:', '', 'github.com', 'a-b', 'c.d_e.git', ''].join('/')} `) === 'a-b/c.d_e', 'repository forms');
+    ok(['', 'a', 'a/b/c', '-a/b', 'a/..', 'a/.', 'a b/c', 'a/b?x=1', '../x', 'a/b#c'].every((r) => repoName(r) === ''), 'bad repository names refused');
+    const fine = 'github_pat_' + 'A1b2_'.repeat(16);
+    ok(keyOf(' ' + fine + ' ') === fine, 'a fine-grained key');
+    ok(keyOf('ghp_' + 'a'.repeat(36)) === '' && keyOf('github_pat_short') === '' && keyOf(fine + ' x') === '' && keyOf(fine + '\n') === fine, 'classic, short and padded keys refused');
+    const text = 'vi,en\nxin chào,hello 🙂\nĐ,\n';
+    ok(fromBase64(toBase64(text)) === text && fromBase64(toBase64(String.fromCharCode(0xfeff) + text)) === text, 'base64 round trip, byte-order mark dropped');
+    const long = 'ă'.repeat(100000);
+    ok(fromBase64(toBase64(long)) === long, 'long text survives base64');
+    ok(await digest('abc') === 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 'SHA-256');
+    // a backup keeps the settings and nothing else from kv: never the key, nor this device's notes
+    const dump = { kv: [['settings', { newPerDay: 5 }], ['cloud', { repo: 'a/b', key: fine }], ['cloudState', { sha: 'x' }], ['lastBackup', { at: 1 }]], cards: [], states: [], log: [] };
+    const b = makeBackup(dump);
+    ok(!b.includes(fine) && !b.includes('cloudState') && !b.includes('lastBackup') && b.includes('newPerDay'), 'backup leaves the key out: ' + b);
+    ok(readBackup(b).stores.kv.length === 1 && dump.kv.length === 4, 'restores the settings only; the dump passed in is unchanged');
+    // which list updates wait for a tap
+    const plan = (c) => ({ counts: { remove: 0, clearMeaning: 0, clearNote: 0, ...c } });
+    const read = (r) => ({ odd: [], cut: false, ...r });
+    ok(needsReview(plan({}), read({})) === '' && needsReview(plan({ remove: 1 }), read({})) === 'deletes'
+      && needsReview(plan({ clearMeaning: 6, clearNote: 5 }), read({})) === 'clears' && needsReview(plan({ clearNote: 10 }), read({})) === ''
+      && needsReview(plan({}), read({ odd: ['-'] })) === 'marks' && needsReview(plan({}), read({ cut: true })) === 'cut', 'review rules');
+  });
+
+  await test('cloud: reads the list and writes progress through a stand-in GitHub, sending the key only there', async () => {
+    const setup = { repo: 'o/r', key: 'github_pat_' + 'x'.repeat(40) };
+    const base = `${API}/repos/o/r/contents/`;
+    const seen = [];
+    let fileSha = ''; // progress.json on the stand-in ('' = not there yet)
+    let master = 'vi,en\năn,to eat\n', masterStatus = 200;
+    const res = (status, body) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
+    const fake = async (url, init) => {
+      seen.push({ url, init });
+      if (url === base + MASTER) return res(masterStatus, masterStatus === 200 ? master : { message: 'no' });
+      if (url === base + PROGRESS) {
+        if (init.method === 'GET') return fileSha ? res(200, { sha: fileSha }) : res(404, { message: 'Not Found' });
+        const want = fileSha, got = JSON.parse(init.body).sha || '';
+        if (got !== want) return res(want && !got ? 422 : 409, { message: 'sha' });
+        fileSha = 'v' + seen.length;
+        return res(want ? 200 : 201, { content: { sha: fileSha } });
+      }
+      return res(404, {});
+    };
+    ok(await readMaster(setup, fake) === master, 'reads the list');
+    const r0 = seen[0].init;
+    ok(seen[0].url === base + MASTER && r0.method === 'GET' && r0.headers.Authorization === 'Bearer ' + setup.key && r0.headers.Accept === 'application/vnd.github.raw+json', 'asks for the file itself, with the key');
+    ok(r0.redirect === 'error' && r0.credentials === 'omit' && r0.cache === 'no-store' && r0.referrerPolicy === 'no-referrer', 'no redirects, cookies, caching or referrer');
+    // first write creates the file; a stale or missing version is looked up and written over
+    const s1 = await writeProgress(setup, '{"a":1}', '', fake);
+    ok(s1 && s1 === fileSha, 'created: ' + s1);
+    const sent = JSON.parse(seen.at(-1).init.body);
+    ok(fromBase64(sent.content) === '{"a":1}' && !('sha' in sent) && seen.at(-1).init.method === 'PUT', 'the progress, base64, no version');
+    const s2 = await writeProgress(setup, '{"a":2}', 'stale', fake);
+    ok(s2 === fileSha && s2 !== s1, 'a stale version: looked up, then written over');
+    const s3 = await writeProgress(setup, '{"a":3}', '', fake);
+    ok(s3 === fileSha && s3 !== s2, 'never seen here: looked up, then written over');
+    ok(seen.every((x) => x.url.startsWith(base) && x.init.headers.Authorization === 'Bearer ' + setup.key), 'every request goes to the one repository, with the key');
+    // refusals become words
+    masterStatus = 401;
+    let msg = '';
+    try { await readMaster(setup, fake); } catch (e) { msg = e.message; }
+    ok(/refused the access key/.test(msg), '401: ' + msg);
+    masterStatus = 404; msg = '';
+    try { await readMaster(setup, fake); } catch (e) { msg = e.message; }
+    ok(msg.includes(MASTER), '404: ' + msg);
+    ok(/Contents/.test(trouble(403, MASTER)), '403 says what the key needs');
+    masterStatus = 200; master = 'a'.repeat(MAX_MASTER + 1); msg = '';
+    try { await readMaster(setup, fake); } catch (e) { msg = e.message; }
+    ok(/5 MB/.test(msg), 'a list over 5 MB is refused: ' + msg.slice(0, 80));
   });
 
   await test('release: the service worker caches this version, and every file it lists is served', async () => {

@@ -52,11 +52,11 @@ HTML_BAN = [r"<(?:iframe|frame|object|embed|base|form)\b", r"http-equiv=[\"']?re
 REFERRER = '<meta name="referrer" content="no-referrer">'
 CSP_ALLOWED = {
     "default-src": {"'none'"}, "script-src": {"'self'"}, "style-src": {"'self'"}, "img-src": {"'self'"},
-    "connect-src": {"'self'"}, "worker-src": {"'self'"}, "manifest-src": {"'self'"},
+    "connect-src": {"'self'", "https://api.github.com"}, "worker-src": {"'self'"}, "manifest-src": {"'self'"},
     "base-uri": {"'none'"}, "form-action": {"'none'"}, "object-src": {"'none'"},
 }
 CSP_REQUIRED = {"default-src", "script-src", "connect-src", "base-uri", "form-action", "object-src"}
-OK_URLS = {"http://www.w3.org/2000/svg"}
+OK_URLS = {"http://www.w3.org/2000/svg", "https://api.github.com"}  # api.github.com: optional cloud sync (js/cloud.js)
 OK_EMAILS = {"noreply@anthropic.com"}
 
 
@@ -170,7 +170,7 @@ def main() -> int:
     for f in pages:
         t = texts[f]
         for u in re.findall(r"(?:https?|wss?|ftp)://[^\s'\"`)]+", t, re.I):
-            if u not in OK_URLS:
+            if u.rstrip(";") not in OK_URLS:  # a CSP source list ends a source with ';'
                 errors.append(f"outside address in {f}: {u}")
         if re.search(r"""(?:src=|href=|url\(|['"`])\s*//[A-Za-z0-9]""", t):
             errors.append(f"protocol-relative (//host) address in {f}")

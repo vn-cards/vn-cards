@@ -141,9 +141,13 @@ export function sanitizeLog(r) {
 /** One check per store in js/db.js STORES (a test makes sure none is missing). */
 export const SANITIZE = { kv: sanitizeKv, cards: sanitizeCard, states: sanitizeState, log: sanitizeLog };
 
-/** dump: db.dump()'s { store: [records] }. */
+/**
+ * dump: db.dump()'s { store: [records] }. Of kv, only the keys a restore accepts go in (settings): what describes this
+ * device stays out, above all the cloud sync access key, which must never leave it in a file.
+ */
 export function makeBackup(dump, now = Date.now()) {
-  return JSON.stringify({ kind: BACKUP_KIND, format: BACKUP_FORMAT, appVersion: VERSION, exportedAt: new Date(now).toISOString(), stores: dump });
+  const stores = { ...dump, kv: (Array.isArray(dump.kv) ? dump.kv : []).filter((p) => Array.isArray(p) && Object.hasOwn(KV_RESTORE, p[0])) };
+  return JSON.stringify({ kind: BACKUP_KIND, format: BACKUP_FORMAT, appVersion: VERSION, exportedAt: new Date(now).toISOString(), stores });
 }
 
 /** Check a backup file. Returns { stores, count, skipped }, ready for db.load; throws on anything that isn't one. */
