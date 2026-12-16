@@ -8,7 +8,7 @@ import { makeDb, STORES } from '../js/db.js';
 import { makeBackup, readBackup, SANITIZE, BACKUP_KIND, BACKUP_FORMAT, sanitizeSettings, sanitizeCard, sanitizeState, sanitizeLog, cleanTags, wellFormed } from '../js/io.js';
 import { check, analyze, syllables, plain, variants, sameSpelling, codeLabel, retone, letterSwaps, spellingChoices } from '../js/viet.js';
 import { AGAIN, HARD, GOOD, EASY, freshState, rate, preview, spanWords, dayStart, buildSession, requeue, slips, nextDue, lists } from '../js/srs.js';
-import { parseCsv, cardsFromCsv, planImport, toCsv } from '../js/csv.js';
+import { parseCsv, cardsFromCsv, planImport, planSync, toCsv } from '../js/csv.js';
 import { SAMPLE } from '../js/sample.js';
 import { pickVoice } from '../js/speak.js';
 import { swipeVerdict, watchSwipe, SWIPE_MIN, TAP_MAX } from '../js/swipe.js';
@@ -529,6 +529,30 @@ async function run() {
     const here = [{ id: 'p1', vi: '…', en: '', note: '', tags: ['Old'], added: T0, order: 0, source: 'test' }];
     const plan = planImport(here, [{ vi: '?!', en: '', note: '', tags: ['New'] }, { vi: '…', en: '', note: '', tags: ['New'] }]);
     ok(plan.add.length === 1 && plan.add[0].vi === '?!' && plan.dupes === 1 && plan.tagged.length === 1 && plan.tagged[0].tags.join('|') === 'Old|New', 'punctuation-only words: ' + JSON.stringify(plan));
+  });
+
+  await test('sync: a list file adds new words, updates words here, keeps history and order, and deletes nothing', () => {
+    const card = (id, vi, en, tags, order, note = '') => ({ id, vi, en, note, tags, added: T0, order, source: 'test' });
+    const here = [card('a', 'ăn', 'to eat', ['A'], 0), card('b', 'xin chào', 'hi', ['A', 'B'], 1), card('c', 'tự gõ', 'typed here', ['C'], 2)];
+    const file = cardsFromCsv('vi,en,note,tags\nXin chào,hello,said to elders,"B; D"\nnhà,house,,D\năn,to eat,,A\nnhà,,,E\n').cards;
+    const p = planSync(here, file);
+    ok(p.add.length === 1 && p.add[0].vi === 'nhà' && p.add[0].order === 1 && p.add[0].tags.join('|') === 'D|E' && p.add[0].en === 'house', 'one new word, in file order, with every row\'s lists: ' + JSON.stringify(p.add));
+    const b = p.update.find((c) => c.id === 'b');
+    ok(b && b.vi === 'Xin chào' && b.en === 'hello' && b.note === 'said to elders' && b.tags.join('|') === 'B|D' && b.order === 0 && b.added === T0, 'a word here takes the file\'s text and lists, keeps its id: ' + JSON.stringify(b));
+    ok(JSON.stringify(p.counts) === JSON.stringify({ add: 1, spelling: 1, meaning: 1, note: 1, lists: 1 }), 'counts ' + JSON.stringify(p.counts));
+    const lists = Object.fromEntries(p.lists.map((l) => [l.tag, l.plus + '/' + l.minus]));
+    ok(lists.A === '0/1' && lists.D === '2/0' && lists.E === '1/0' && !lists.B && !lists.C, 'list changes ' + JSON.stringify(lists));
+    const a = p.update.find((c) => c.id === 'a'), c = p.update.find((x) => x.id === 'c');
+    ok(a && a.order === 2 && a.en === 'to eat' && c && c.order === 3 && c.en === 'typed here' && c.tags.join('|') === 'C', 'unchanged words only move; a word not in the file keeps everything but its place');
+    ok(p.notInFile === 1 && p.order === 2, 'one word not in the file; two only move');
+    ok(here[1].vi === 'xin chào' && here[1].tags.join('|') === 'A|B', 'the cards passed in are not changed');
+    // apply it, then sync the same file again: nothing to do
+    const after = here.map((x) => p.update.find((u) => u.id === x.id) || x).concat(p.add.map((x, i) => ({ ...x, id: 'n' + i, added: T0 }))).sort((x, y) => x.order - y.order);
+    const again = planSync(after, file);
+    ok(!again.add.length && !again.update.length && again.notInFile === 1, 'a second sync changes nothing: ' + JSON.stringify(again.counts));
+    // an empty file changes no words, only places
+    const none = planSync(here, []);
+    ok(!none.add.length && none.update.every((u) => u.en === here.find((x) => x.id === u.id).en) && none.notInFile === 3, 'an empty file changes nothing but order');
   });
 
   await test('release: the service worker caches this version, and every file it lists is served', async () => {

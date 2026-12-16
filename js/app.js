@@ -11,7 +11,7 @@ import {
 } from './io.js';
 import { check, clean, plain, codeLabel, spellingChoices } from './viet.js';
 import { AGAIN, HARD, GOOD, EASY, rate, preview, spanWords, buildSession, requeue, freshState, nextDue, slips, lists } from './srs.js';
-import { cardsFromCsv, planImport, toCsv } from './csv.js';
+import { cardsFromCsv, planImport, planSync, toCsv } from './csv.js';
 import { SAMPLE, SAMPLE_TAG } from './sample.js';
 import { watchVoices, currentVoice, say } from './speak.js';
 import { watchSwipe, SWIPE_MIN } from './swipe.js';
@@ -1051,12 +1051,17 @@ async function renderCards() {
   draw(false);
   app.here = { hash: '#cards', name: 'Cards' };
 
-  const file = h('input', { type: 'file', accept: '.csv,.tsv,.txt,text/csv,text/plain', 'aria-label': 'Import cards from a CSV file' });
-  file.addEventListener('change', async () => {
-    const f = file.files && file.files[0];
-    file.value = '';
-    if (f) await importCsv(f);
-  });
+  const picker = (label, then) => {
+    const input = h('input', { type: 'file', accept: '.csv,.tsv,.txt,text/csv,text/plain', 'aria-label': label });
+    input.addEventListener('change', async () => {
+      const f = input.files && input.files[0];
+      input.value = '';
+      if (f) await then(f);
+    });
+    return input;
+  };
+  const file = picker('Import cards from a CSV file', importCsv);
+  const syncFile = picker('Sync lists from a master list file', syncCsv);
   const hasSample = cards.some((c) => c.source === 'sample');
 
   setView(
@@ -1065,9 +1070,11 @@ async function renderCards() {
       h('div', { class: 'row' },
         h('a', { class: 'btn primary', href: '#card/new' }, 'Add a word'),
         h('label', { class: 'btn file' }, 'Import CSV…', file),
+        h('label', { class: 'btn file' }, 'Sync lists…', syncFile),
         cards.length ? h('button', { type: 'button', onclick: (e) => exportCsv(e.currentTarget, cards) }, 'Export CSV') : null,
         hasSample ? null : h('button', { type: 'button', onclick: (e) => loadSample(e.currentTarget) }, 'Add sample words')),
-      h('p', { class: 'hint', text: 'CSV columns: vi, en, note, tags (a header row with those names, or Vietnamese / English / Notes / Section). A word already here isn’t added twice; it joins the file’s lists (its tags).' })),
+      h('p', { class: 'hint', text: 'CSV columns: vi, en, note, tags (a header row with those names, or Vietnamese / English / Notes / Section). A word already here isn’t added twice; it joins the file’s lists (its tags).' }),
+      h('p', { class: 'hint', text: 'Sync lists: pick your master list file and your cards change to match it: new words, meanings, notes, lists and order. You see what changes first. Nothing is deleted, and practice history stays.' })),
     cards.length ? q : null,
     list.els,
   );
@@ -1099,6 +1106,40 @@ async function importCsv(f) {
   await db.batch([...recs, ...upd].map((r) => ({ store: 'cards', put: r })));
   requestPersist();
   toast([recs.length ? `Added ${plural(recs.length, 'card')}.` : '', upd.length ? `${plural(upd.length, 'word')} already here joined ${names}.` : ''].filter(Boolean).join(' '), 6000);
+  route();
+}
+
+/**
+ * Sync lists: make the cards match a master list file (csv.planSync). Says what will change first; deletes nothing,
+ * and practice history stays (it's kept by the card's id, which a synced word keeps).
+ */
+async function syncCsv(f) {
+  if (f.size > 5 * 1024 * 1024) { toast('That file is larger than 5 MB: too big for a word list.'); return; }
+  const { cards: incoming, skipped, header } = cardsFromCsv(await f.text());
+  if (!header || !incoming.length) { toast('Sync needs a list file with a header row (vi, en, note, tags) and at least one word.', 6000); return; }
+  const existing = (await db.all('cards')).sort(byOrder);
+  const p = planSync(existing, incoming);
+  const n = p.counts;
+  const changed = [['spelling', n.spelling], ['meaning', n.meaning], ['note', n.note]].filter(([, k]) => k).map(([w, k]) => plural(k, w));
+  if (!p.add.length && !changed.length && !n.lists && !p.order) { toast(`Already in step with “${f.name}”.`, 4000); return; }
+  const top = [...p.lists].sort((a, b) => b.plus + b.minus - (a.plus + a.minus)).slice(0, 6)
+    .map((l) => `“${l.tag}” ${[l.plus ? '+' + l.plus : '', l.minus ? '−' + l.minus : ''].filter(Boolean).join(' ')}`);
+  const say = [
+    `Sync with “${f.name}”:`,
+    p.add.length ? `• Add ${plural(p.add.length, 'new word')}.` : '• No new words.',
+    changed.length ? `• Change ${changed.join(', ')}.` : '',
+    top.length ? `• Lists: ${top.join(', ')}${p.lists.length > 6 ? `, and ${p.lists.length - 6} more` : ''}.` : '',
+    !p.add.length && !changed.length && !top.length ? '• Only the order changes.' : '',
+    p.notInFile ? `• ${plural(p.notInFile, 'word')} here ${p.notInFile === 1 ? 'isn’t' : 'aren’t'} in the file: kept as ${p.notInFile === 1 ? 'it is' : 'they are'}.` : '',
+    skipped ? `• Left out: ${skipped} unreadable.` : '',
+  ].filter(Boolean).join('\n');
+  if (!confirm(`${say}\n\nNothing is deleted, and practice history stays. Go ahead?`)) return;
+  const now = Date.now();
+  const recs = p.add.map((c) => sanitizeCard({ ...c, id: newId(now), added: now, source: 'sync' })).filter(Boolean);
+  const upd = p.update.map((c) => sanitizeCard(c)).filter(Boolean);
+  await db.batch([...recs, ...upd].map((r) => ({ store: 'cards', put: r })));
+  requestPersist();
+  toast(`Synced: ${plural(recs.length, 'new word')}, ${plural(upd.length, 'word')} updated or moved.`, 6000);
   route();
 }
 

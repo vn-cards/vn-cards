@@ -91,6 +91,68 @@ export function planImport(existing, incoming) {
   return { add, dupes, tagged };
 }
 
+/**
+ * Sync: make the cards match a master list file kept somewhere else (by hand, or by an assistant). The file is the
+ * source of truth for every word in it, matched by its Vietnamese as in planImport:
+ *   - a word not here is added;
+ *   - a word here takes the file's spelling, meaning, note and lists; its id, and so its practice history, stays;
+ *   - order follows the file (it decides which new words come first). Words here that the file doesn't have keep
+ *     everything but their place: they move after the file's words, in their own order.
+ * Nothing is ever deleted. A word repeated in the file gets every row's lists and the first row's text.
+ * existing: cards here, in their order. incoming: cardsFromCsv's cards.
+ * Returns { add (new cards: vi, en, note, tags, order), update (whole cards here that change), counts: { add, spelling,
+ * meaning, note, lists }, lists: [{ tag, plus, minus }] (words joining or leaving each list), notInFile, order (count
+ * of cards that only move) }.
+ */
+export function planSync(existing, incoming) {
+  const key = (vi) => clean(vi) || vi;
+  const file = new Map();
+  for (const c of incoming) {
+    const k = key(c.vi);
+    const e = file.get(k);
+    if (e) e.tags = cleanTags([...e.tags, ...(c.tags || [])]);
+    else file.set(k, { vi: c.vi, en: c.en || '', note: c.note || '', tags: c.tags || [] });
+  }
+  const here = new Map();
+  for (const c of existing) if (!here.has(key(c.vi))) here.set(key(c.vi), c); // a word here twice: the first one syncs
+
+  const add = [], update = [];
+  const counts = { add: 0, spelling: 0, meaning: 0, note: 0, lists: 0 };
+  const lists = new Map();
+  const bump = (tag, way) => { const d = lists.get(tag) || { tag, plus: 0, minus: 0 }; d[way]++; lists.set(tag, d); };
+  let order = 0, moved = 0;
+  const synced = new Set();
+  for (const [k, f] of file) {
+    const c = here.get(k);
+    if (!c) {
+      add.push({ ...f, order: order++ });
+      counts.add++;
+      f.tags.forEach((t) => bump(t, 'plus'));
+      continue;
+    }
+    synced.add(c);
+    const had = c.tags || [];
+    const join = f.tags.filter((t) => !had.includes(t)), leave = had.filter((t) => !f.tags.includes(t));
+    const changes = [c.vi !== f.vi && 'spelling', (c.en || '') !== f.en && 'meaning', (c.note || '') !== f.note && 'note', (join.length || leave.length) && 'lists'].filter(Boolean);
+    changes.forEach((x) => counts[x]++);
+    join.forEach((t) => bump(t, 'plus'));
+    leave.forEach((t) => bump(t, 'minus'));
+    if (changes.length || c.order !== order) {
+      if (!changes.length) moved++;
+      update.push({ ...c, vi: f.vi, en: f.en, note: f.note, tags: f.tags, order });
+    }
+    order++;
+  }
+  let notInFile = 0;
+  for (const c of existing) {
+    if (synced.has(c)) continue;
+    notInFile++;
+    if (c.order !== order) { update.push({ ...c, order }); moved++; }
+    order++;
+  }
+  return { add, update, counts, lists: [...lists.values()], notInFile, order: moved };
+}
+
 // A spreadsheet runs a cell that starts with = + - or @ (or a tab or line break before one) as a formula, even inside
 // quotes, and a formula can fetch from other sites or start programs (Excel's DDE). Cards can come from someone else's
 // file, so the export puts an apostrophe in front of such a cell: the spreadsheet then shows it as text. Import takes
