@@ -130,12 +130,28 @@ export function sanitizeState(r) {
   };
 }
 
-/** One answer: which item, when, the rating (1 again · 2 hard · 3 good · 4 easy), the slips named, what was typed. */
+// Where an answer was given (v0.8.0; older answers have none): Today, a Learn round, Practice again (never changes the
+// schedule) or Flashcards (Know = 3, Still learning = 1; never changes the schedule either).
+export const VIA = ['today', 'learn', 'practice', 'flash'];
+// How it was asked: picked from choices, typed, shown then self-rated (Today's Meaning cards), or sorted (Flashcards).
+export const HOW = ['pick', 'type', 'self', 'sort'];
+export const MAX_THINK = 10 * 60 * 1000; // a longer wait than this (ms) is a break, not thinking time: no time is kept
+
+/**
+ * One answer: which item, when, the rating (1 again · 2 hard · 3 good · 4 easy), the slips named, what was typed; and
+ * from v0.8.0, where (via) and how it was asked, the side Flashcards showed first (front), and the milliseconds from
+ * the question to the first response (ms; none when the app was put away in between).
+ */
 export function sanitizeLog(r) {
   if (!r || typeof r !== 'object' || typeof r.id !== 'string' || !ID.test(r.id)) return null;
   if (typeof r.key !== 'string' || !STATE_ID.test(r.key) || !isTime(r.at) || !isInt(r.rating, 1, 4)) return null;
   const mistakes = Array.isArray(r.mistakes) ? r.mistakes.filter((c) => typeof c === 'string' && c.length <= 40).slice(0, 10) : [];
-  return { id: r.id, key: r.key, at: r.at, rating: r.rating, mistakes, answer: text(r.answer, 200) };
+  const e = { id: r.id, key: r.key, at: r.at, rating: r.rating, mistakes, answer: text(r.answer, 200) };
+  if (VIA.includes(r.via)) e.via = r.via;
+  if (HOW.includes(r.how)) e.how = r.how;
+  if (r.front === 'vi' || r.front === 'en') e.front = r.front;
+  if (isInt(r.ms, 0, MAX_THINK)) e.ms = r.ms;
+  return e;
 }
 
 /** One check per store in js/db.js STORES (a test makes sure none is missing). */

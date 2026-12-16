@@ -1,7 +1,8 @@
 // study.js: sets, and the Quizlet-style ways to study one. A set is a list (a card's tag), or All words.
 // Flashcards: flip each card, sort it into Know or Still learning, go round the Still learning pile again. It never
 // touches the schedule. Learn: rounds of a few words that go from picking the answer to typing it. Its answers are
-// scheduled like any other, so a word mastered here comes back in Today when it's due.
+// scheduled like any other, so a word mastered here comes back in Today when it's due. Practice again: Learn's rounds
+// over words already started, weakest first, without touching the schedule.
 // Pure functions: no storage, no page; app.js draws and saves.
 
 import { KINDS } from './io.js';
@@ -86,6 +87,35 @@ export function learnRound(cards, stateById, settings, size = ROUND) {
     return s && s.state === REVIEW ? [] : [{ key: `${c.id}:${kind}`, card: c, kind, state: s }];
   }) : []);
   return { items: [...itemsOf('spell'), ...itemsOf('mean')], words: words.length, left: open.length };
+}
+
+// ---------- Practice again ----------
+// Rounds over a set's words already started (mastered or not), asked like Learn, weakest first. Answers go in the log
+// (as 'practice') but never change the schedule: Today still brings each word back when it's due.
+
+/**
+ * The started words of a set, weakest first: the lowest memory strength (FSRS stability, in days) over the kinds
+ * switched on, so the words likeliest to slip come up first; equal ones in deck order.
+ */
+export function practiceOrder(cards, stateById, settings) {
+  const kinds = kindsOn(settings);
+  const weakest = (c) => Math.min(...kinds.map((k) => { const s = stateById.get(`${c.id}:${k}`); return s ? s.stability : Infinity; }));
+  return cards.filter((c) => wordStatus(c, stateById, kinds) !== 'new').map((c) => ({ c, w: weakest(c) }))
+    .sort((a, b) => a.w - b.w || byOrder(a.c, b.c)).map((x) => x.c);
+}
+
+/** One Practice round's questions: each word once per kind switched on, writing first (as in Learn), then meaning. */
+export function practiceItems(words, stateById, settings) {
+  const kinds = kindsOn(settings);
+  const itemsOf = (kind) => (kinds.includes(kind)
+    ? words.map((c) => ({ key: `${c.id}:${kind}`, card: c, kind, state: stateById.get(`${c.id}:${kind}`) || null })) : []);
+  return [...itemsOf('spell'), ...itemsOf('mean')];
+}
+
+/** After a round: the words missed come first next round, then the rest not reached yet. */
+export function practiceNext(queue, roundSize, missedIds) {
+  const missed = queue.slice(0, roundSize).filter((c) => missedIds.includes(c.id));
+  return [...missed, ...queue.slice(roundSize)];
 }
 
 /** A meaning as an answer to pick: without a spelling hint in brackets ("thank you [cả…]" → "thank you"). */

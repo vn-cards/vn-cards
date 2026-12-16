@@ -1,5 +1,6 @@
 // app.js: screens and wiring. Routes: #sets (home: your sets), #set/<tag> (one set; no tag = all words),
-// #flash/<tag> (Flashcards), #learn/<tag> (Learn rounds), #today (the schedule: counts, start), #review (practice),
+// #flash/<tag> (Flashcards), #learn/<tag> (Learn rounds), #practice/<tag> (Practice again: rounds that never change the
+// schedule), #today (the schedule: counts, start), #review (practice),
 // #cards (list, search, import, export), #card/<id> (add or edit one), #settings.
 // All text is set with textContent (never innerHTML).
 
@@ -8,7 +9,7 @@ import { h, view, setView, toast, stamp, shareOrDownload } from './ui.js';
 import { db } from './db.js';
 import {
   makeBackup, readBackup, sanitizeSettings, sanitizeCard, SETTING_DEFAULTS, KINDS, MAX_WORD, MAX_MEANING, MAX_TEXT, newId, wellFormed,
-  cleanWord,
+  cleanWord, MAX_THINK,
 } from './io.js';
 import { check, clean, plain, codeLabel, spellingChoices } from './viet.js';
 import { AGAIN, HARD, GOOD, EASY, rate, preview, spanWords, buildSession, requeue, freshState, nextDue, slips, lists } from './srs.js';
@@ -19,7 +20,7 @@ import { watchVoices, currentVoice, say } from './speak.js';
 import { watchSwipe, SWIPE_MIN } from './swipe.js';
 import {
   studySets, setCards, wordStatus, progress, learnRound, meaningChoices, flashStart, flashCard, flashDone, flashAnswer, flashUndo,
-  flashKeepGoing, ROUND,
+  flashKeepGoing, ROUND, practiceOrder, practiceItems, practiceNext,
 } from './study.js';
 
 // Test mode (?test=1) only on this computer, never on the live site: no service worker (so the files on disk always
@@ -31,7 +32,8 @@ const app = {
   busy: false, // true while something must not be interrupted by an update's reload
   lastRoute: null,
   pending: null, // today's session, worked out when Today is drawn, so Start can say the first word inside the tap
-  session: null, // the practice under way: mode 'review' (Today) or 'learn' (a set)
+  session: null, // the practice under way: mode 'review' (Today), 'learn' (a set) or 'practice' (Practice again on a set)
+  away: 0, // how many times the app has been put away: a question shown before one of them gets no answer time
   pendingLearn: null, // a set's cards and states, worked out when the set is drawn, so Learn can start inside the tap
   flash: null, // the Flashcards pass under way: { tag, f (study.js), flipped }; kept while the app is open
   cardQuery: '',
@@ -80,10 +82,28 @@ const MAX_LISTS = 200; // sets and list choices shown at once (a crafted file co
 
 // ---------- routes ----------
 const routes = {
-  sets: renderSets, set: renderSet, flash: renderFlash, learn: renderLearn,
+  sets: renderSets, set: renderSet, flash: renderFlash, learn: renderLearn, practice: renderPractice,
   today: renderToday, review: renderReview, cards: renderCards, card: renderCard, settings: renderSettings,
 };
-const TAB_OF = { set: 'sets', flash: 'sets', learn: 'sets', review: 'today', card: 'cards' };
+const TAB_OF = { set: 'sets', flash: 'sets', learn: 'sets', practice: 'sets', review: 'today', card: 'cards' };
+const SESSION_ROUTES = ['review', 'learn', 'practice']; // the pages that keep app.session
+
+// ---------- answer times: from a question to the first response (a tap, a check, a flip) ----------
+const startClock = () => ({ at: performance.now(), away: app.away, ms: undefined });
+/** Milliseconds since the clock started, or null if the app was put away meanwhile or it was longer than a break. */
+function clockNow(c) {
+  if (!c || c.away !== app.away) return null;
+  const ms = Math.round(performance.now() - c.at);
+  return ms >= 0 && ms <= MAX_THINK ? ms : null;
+}
+/** The first response stops the clock; later ones (reading the answer, typing it again) don't count. */
+function stopClock(c) { if (c && c.ms === undefined) c.ms = clockNow(c); }
+/** The answer time to save with an answer: { ms } or nothing. */
+function timeOf(c) {
+  const ms = !c ? null : c.ms === undefined ? clockNow(c) : c.ms;
+  return ms === null ? {} : { ms };
+}
+const VIA_OF = { review: 'today', learn: 'learn', practice: 'practice' };
 
 function markTab(name) {
   const tab = TAB_OF[name] || name;
@@ -106,7 +126,7 @@ function settle() {
 async function route() {
   const [name, arg] = (location.hash.slice(1) || 'sets').split('/');
   const key = Object.hasOwn(routes, name) ? name : 'sets';
-  if (key !== 'review' && key !== 'learn') app.session = null; // leaving practice ends it; Today works out what's left
+  if (!SESSION_ROUTES.includes(key)) app.session = null; // leaving practice ends it; Today works out what's left
   const m = app.listOnScreen;
   if (m && app.listUl.isConnected) m.y = view().scrollTop; // where you were, even if no scroll event has come yet
   if (key === 'card' && app.here) app.backTo = app.here; // a card opened from Cards or a set goes back there
@@ -240,6 +260,7 @@ async function renderSet(tag = '') {
   const kinds = kindsOn();
   const p = progress(cards, stateById, kinds);
   const round = learnRound(cards, stateById, app.settings);
+  const started = p.words - p.new; // words Practice again can go over
 
   const front = h('select', { id: 'f-front' },
     h('option', { value: 'vi', selected: app.settings.flashFront === 'vi' }, 'Vietnamese'),
@@ -271,13 +292,18 @@ async function renderSet(tag = '') {
     h('p', { class: 'muted counts', text: countsWords(p) }),
     h('div', { class: 'tiles' },
       tile('Flashcards', resume ? `Carry on · ${fl.f.i + 1} of ${fl.f.order.length}` : 'Flip and sort', () => startFlash(tag, resume)),
-      round.items.length ? tile('Learn', `${round.left} to go`, startLearn) : tile('Learn', '✓ All mastered', null, true)),
+      round.items.length ? tile('Learn', `${round.left} to go`, startLearn)
+        : started ? tile('Practice again', `✓ All mastered · ${plural(started, 'word')}`, () => startPractice(app.pendingLearn))
+          : tile('Learn', '✓ All mastered', null, true)),
     h('div', { class: 'card modes' },
       h('label', { class: 'check between', for: 'f-front' }, 'Flashcards show first', front),
       h('label', { class: 'check', for: 'f-shuffle' }, shuffle, 'Shuffle flashcards'),
       resume ? h('button', { type: 'button', class: 'linkbtn', onclick: () => startFlash(tag, false) }, 'Start flashcards over') : null,
+      round.items.length && started ? h('button', { type: 'button', class: 'linkbtn', onclick: () => startPractice(app.pendingLearn) },
+        `Practice again: the ${plural(started, 'word')} you’ve started`) : null,
       h('p', { class: 'hint', text: 'Flashcards: flip each card, then sort it into Know or Still learning. They never change your schedule.' }),
-      h('p', { class: 'hint', text: `Learn: rounds of ${ROUND} words. Pick the answer first, then type it; two right in a row each way masters a word. Learn saves your answers, so mastered words come back in Today when they’re due.` })),
+      h('p', { class: 'hint', text: `Learn: rounds of ${ROUND} words. Pick the answer first, then type it; two right in a row each way masters a word. Learn saves your answers, so mastered words come back in Today when they’re due.` }),
+      h('p', { class: 'hint', text: 'Practice again: the same rounds over words you’ve started, weakest first, as often as you like. It never changes your schedule.' })),
     h('h2', { class: 'section', text: 'Words' }),
     words.els,
   );
@@ -335,6 +361,7 @@ function drawFlash(sayIt) {
 function showFlash(sayIt) {
   const fl = app.flash, f = fl.f, ui = fl.ui;
   fl.flipped = false;
+  fl.clock = startClock();
   ui.count.textContent = `${f.i + 1} / ${f.order.length}`;
   ui.piles.textContent = `Know ${f.know.length} · Still learning ${f.still.length}`;
   ui.undo.hidden = !f.last;
@@ -358,21 +385,31 @@ function flipFlash() {
   const fl = app.flash;
   if (!fl || !fl.ui || flashDone(fl.f)) return;
   fl.flipped = !fl.flipped;
+  stopClock(fl.clock); // the time to recall: until the first flip
   drawFace();
   if (fl.flipped && app.settings.flashFront === 'en' && app.settings.sayAnswer) say(flashCard(fl.f).vi);
 }
 
-/** knew = true: Know; false: Still learning. The next card shows inside the tap or swipe. */
+/**
+ * knew = true: Know; false: Still learning. The next card shows inside the tap or swipe. The sort goes in the answer
+ * log (Know as Good, Still learning as Again, via 'flash'), never in the schedule.
+ */
 function flashSort(knew) {
   const fl = app.flash;
   if (!fl || flashDone(fl.f)) return;
+  const c = flashCard(fl.f), now = Date.now();
+  const entry = { id: newId(now), key: `${c.id}:mean`, at: now, rating: knew ? GOOD : AGAIN, mistakes: [], answer: '',
+    via: 'flash', how: 'sort', front: app.settings.flashFront === 'en' ? 'en' : 'vi', ...timeOf(fl.clock) };
+  fl.lastLog = entry.id;
   fl.f = flashAnswer(fl.f, knew);
+  save([{ store: 'log', put: entry }], 'Couldn’t save that card: ');
   if (flashDone(fl.f)) drawFlashDone(); else showFlash(true);
 }
 
 function flashBack() {
   const fl = app.flash;
   if (!fl || !fl.f.last) return;
+  if (fl.lastLog) { save([{ store: 'log', del: fl.lastLog }], 'Couldn’t undo: '); fl.lastLog = null; }
   fl.f = flashUndo(fl.f);
   if (fl.ui && fl.ui.card.isConnected) showFlash(true);
   else { drawFlash(true); settle(); } // from the end-of-pass screen
@@ -475,9 +512,83 @@ function drawRoundDone() {
       progressBar(p),
       h('p', { class: 'muted', text: countsWords(p) }),
       r.answered ? h('p', { text: `This round: ${plural(r.answered, 'answer')} · ${r.right} of ${r.seen.size} right the first time.` }) : null,
-      all ? h('p', { text: 'Every word in this set is mastered. They come back in Today when they’re due; Flashcards work any time.' }) : null,
+      all ? h('p', { text: 'Every word in this set is mastered. They come back in Today when they’re due; Practice again and Flashcards work any time.' }) : null,
       h('div', { class: 'row' },
-        all ? null : h('button', { type: 'button', class: 'primary', onclick: nextRound }, 'Next round'),
+        all ? h('button', { type: 'button', class: 'primary', onclick: () => startPractice(r) }, 'Practice again')
+          : h('button', { type: 'button', class: 'primary', onclick: nextRound }, 'Next round'),
+        h('a', { class: 'btn', href: setHash('set', r.tag) }, 'Back to set'),
+        r.undo ? h('button', { type: 'button', onclick: () => undo() }, '↶ Undo last answer') : null)),
+  );
+}
+
+// ---------- Practice again: Learn's rounds over words already started, weakest first; never changes the schedule ----------
+/** queue: the words still to go, weakest first; done: words already got right in earlier rounds; total: the words at the start. */
+function practiceSession(src, stateById, queue, round, done, total) {
+  const words = queue.slice(0, ROUND);
+  const withMeaning = src.cards.filter((c) => c.en.trim()).length;
+  return {
+    ...newSession({ items: practiceItems(words, stateById, app.settings) }), mode: 'practice', tag: src.tag, cards: src.cards,
+    all: src.all, stateById, round, pool: withMeaning >= 4 ? src.cards : src.all, queue, words, missed: [], done, total,
+  };
+}
+
+/** From a set (its tile, or the end of Learn): src = { tag, cards, all, stateById }. Draws the first question inside the tap. */
+function startPractice(src) {
+  if (!src) return;
+  const stateById = new Map(src.stateById);
+  const queue = practiceOrder(src.cards, stateById, app.settings);
+  if (!queue.length) return;
+  app.session = practiceSession(src, stateById, queue, 1, 0, queue.length);
+  if (/^#practice(\/|$)/.test(location.hash)) history.replaceState(null, '', setHash('practice', src.tag));
+  else history.pushState(null, '', setHash('practice', src.tag));
+  markTab('practice');
+  sayPrompt(app.session.items[0]);
+  drawReview();
+  settle();
+}
+
+async function renderPractice(tag = '') {
+  const r = app.session;
+  if (!r || r.mode !== 'practice' || r.tag !== tag) {
+    const data = await loadAll();
+    const cards = setCards(data.cards, tag);
+    if (!cards.length) { app.session = null; noSuchSet(tag); return; }
+    const stateById = new Map(data.states.map((s) => [s.id, s]));
+    const queue = practiceOrder(cards, stateById, app.settings);
+    if (!queue.length) { app.session = null; history.replaceState(null, '', setHash('set', tag)); await renderSet(tag); return; }
+    app.session = practiceSession({ tag, cards, all: data.cards }, stateById, queue, 1, 0, queue.length);
+  }
+  drawReview();
+}
+
+/** What this round leaves: { right (words with no miss), missed, left (words still to go after it) }. */
+function practiceTally(r) {
+  const missed = r.words.filter((c) => r.missed.includes(c.id)).length;
+  return { right: r.words.length - missed, missed, left: r.queue.length - r.words.length + missed };
+}
+
+function nextPracticeRound() {
+  const r = app.session;
+  if (!r || r.mode !== 'practice') return;
+  const queue = practiceNext(r.queue, r.words.length, r.missed);
+  if (!queue.length) return;
+  app.session = practiceSession(r, r.stateById, queue, r.round + 1, r.done + practiceTally(r).right, r.total);
+  sayPrompt(app.session.items[0]);
+  drawReview();
+  settle();
+}
+
+function drawPracticeDone() {
+  const r = app.session, t = practiceTally(r), done = r.done + t.right;
+  setView(
+    h('div', { class: 'top' }, h('h1', { text: t.left ? `Practice round ${r.round} done` : 'All practised' }), h('span', { text: setName(r.tag) })),
+    h('div', { class: 'card' },
+      h('p', { text: `${done} of ${plural(r.total, 'word')} practised` + (t.missed ? ` · ${t.missed} missed, back first next round.` : '.') }),
+      r.answered ? h('p', { class: 'muted', text: `This round: ${plural(r.answered, 'answer')} · ${r.right} of ${r.seen.size} right the first time.` }) : null,
+      h('p', { class: 'hint', text: 'Practice never changes your schedule: Today still brings each word back when it’s due.' }),
+      h('div', { class: 'row' },
+        t.left ? h('button', { type: 'button', class: 'primary', onclick: nextPracticeRound }, 'Next round')
+          : h('button', { type: 'button', class: 'primary', onclick: () => startPractice(r) }, 'Practice again'),
         h('a', { class: 'btn', href: setHash('set', r.tag) }, 'Back to set'),
         r.undo ? h('button', { type: 'button', onclick: () => undo() }, '↶ Undo last answer') : null)),
   );
@@ -600,7 +711,7 @@ function drawReview() {
     e.preventDefault();
     primary();
   });
-  const learn = r.mode === 'learn';
+  const learn = inRounds(r), practice = r.mode === 'practice';
   r.ui = {
     left: h('span', {}),
     progress: h('p', { class: 'hint round', hidden: !learn }),
@@ -617,15 +728,18 @@ function drawReview() {
   r.ui.card = h('div', { class: 'card review' }, r.ui.stamp, r.ui.label, r.ui.prompt, r.ui.choices, r.ui.input, r.ui.feedback, r.ui.buttons, r.ui.tip);
   watchMeaningSwipes(r.ui.card);
   setView(
-    h('div', { class: 'top' }, h('h1', { text: learn ? 'Learn' : 'Practice' }), r.ui.left),
+    h('div', { class: 'top' }, h('h1', { text: practice ? 'Practice again' : learn ? 'Learn' : 'Practice' }), r.ui.left),
     r.ui.progress,
     r.ui.card,
     h('div', { class: 'foot' }, h('p', { class: 'hint' },
       learn ? h('a', { href: setHash('set', r.tag), text: 'Back to ' + setName(r.tag) }) : h('a', { href: '#today', text: 'Stop for now' }),
-      ' · answers are saved as you go'), r.ui.undo),
+      practice ? ' · your schedule doesn’t change' : ' · answers are saved as you go'), r.ui.undo),
   );
   show(r.items[0]);
 }
+
+/** Learn and Practice again: rounds on a set, each question once a round, Continue instead of ratings. */
+const inRounds = (r) => !!r && (r.mode === 'learn' || r.mode === 'practice');
 
 // ---------- Meaning cards: tap to flip, swipe to rate ----------
 const COARSE = () => matchMedia('(pointer: coarse)').matches;
@@ -719,19 +833,21 @@ function show(item) {
   r.typed = '';
   r.mistakes = [];
   r.choice = null;
+  r.clock = startClock();
   ui.left.textContent = `${r.items.length} left`;
   if (r.mode === 'learn') {
     const p = progress(r.cards, r.stateById, kindsOn());
     ui.progress.textContent = `Round ${r.round} · ${p.mastered} of ${p.words} mastered`;
-  }
+  } else if (r.mode === 'practice') ui.progress.textContent = `Round ${r.round} · ${r.done} of ${plural(r.total, 'word')} practised`;
   ui.feedback.replaceChildren();
   ui.choices.replaceChildren();
   ui.card.classList.toggle('swipeable', item.kind === 'mean');
   ui.tip.textContent = item.kind === 'mean' ? meaningTip('ask') : '';
   ui.undo.hidden = !r.undo;
   const tags = item.card.tags.length ? h('small', { class: 'muted', text: item.card.tags.join(' · ') }) : null;
-  const mc = r.mode === 'learn' && item.kind === 'mean' ? meaningChoices(item.card, r.pool) : null;
+  const mc = inRounds(r) && item.kind === 'mean' ? meaningChoices(item.card, r.pool) : null;
   const choice = item.kind === 'spell' && item.state === null && app.settings.pickFirst ? spellingChoices(item.card.vi) : null;
+  r.how = mc || choice ? 'pick' : item.kind === 'spell' ? 'type' : 'self'; // for the answer log
   if (mc) showMeaningPick(item, mc, tags);
   else if (choice) showPick(item, choice, tags);
   else if (item.kind === 'spell') {
@@ -795,6 +911,7 @@ function showMeaningPick(item, choice, tags) {
 function pickMeaning(opt) {
   const r = app.session;
   if (!r || r.phase !== 'mpick') return;
+  stopClock(r.clock);
   r.typed = opt;
   if (opt === r.choice.answer) { toast(`✓ ${opt}`, 1500); answer(GOOD, []); return; }
   meaningMiss(opt);
@@ -804,6 +921,7 @@ function pickMeaning(opt) {
 function meaningMiss(picked) {
   const r = app.session;
   if (!r || r.phase !== 'mpick') return;
+  stopClock(r.clock); // Don't know is a response too
   const card = r.current.card, ui = r.ui;
   r.phase = 'mwrong';
   markChoices(picked);
@@ -817,7 +935,7 @@ function meaningMiss(picked) {
 
 /** The button that moves on after a miss: Again with when it comes back (Today), or Continue (Learn). */
 function missBtn(p) {
-  return app.session.mode === 'learn' ? h('button', { type: 'button', class: 'primary', onclick: () => answer(AGAIN, app.session.mistakes) }, 'Continue')
+  return inRounds(app.session) ? h('button', { type: 'button', class: 'primary', onclick: () => answer(AGAIN, app.session.mistakes) }, 'Continue')
     : ratingBtn(AGAIN, 'Again', p[AGAIN], 'primary');
 }
 
@@ -835,6 +953,7 @@ function markChoices(picked) {
 function pick(opt) {
   const r = app.session;
   if (!r || r.phase !== 'pick') return;
+  stopClock(r.clock);
   const card = r.current.card, ui = r.ui;
   r.typed = opt;
   const res = check(card.vi, opt);
@@ -881,6 +1000,7 @@ function doCheck() {
   const r = app.session, card = r.current.card, ui = r.ui;
   const typed = ui.input.value;
   if (!typed.trim()) { dontKnow(); return; }
+  stopClock(r.clock);
   const res = check(card.vi, typed);
   r.typed = typed;
   if (app.settings.sayAnswer) say(card.vi);
@@ -890,7 +1010,7 @@ function doCheck() {
     ui.feedback.replaceChildren(
       h('p', { class: 'ok', text: '✓ Right' + (res.also ? ` (the card spells it ${res.also})` : '') }),
       answerLine(card));
-    if (r.mode === 'learn') ui.buttons.replaceChildren(h('button', { type: 'button', class: 'primary', onclick: () => answer(GOOD, []) }, 'Continue'));
+    if (inRounds(r)) ui.buttons.replaceChildren(h('button', { type: 'button', class: 'primary', onclick: () => answer(GOOD, []) }, 'Continue'));
     else ui.buttons.replaceChildren(ratingBtn(HARD, 'Hard', p[HARD]), ratingBtn(GOOD, 'Good', p[GOOD], 'primary'), ratingBtn(EASY, 'Easy', p[EASY]));
   } else {
     r.phase = 'wrong';
@@ -914,6 +1034,7 @@ function doCheck() {
 
 function dontKnow() {
   const r = app.session, card = r.current.card, ui = r.ui;
+  stopClock(r.clock);
   r.phase = 'wrong';
   r.mistakes = [];
   r.typed = '';
@@ -939,6 +1060,7 @@ function retype() {
 
 function reveal() {
   const r = app.session, card = r.current.card, ui = r.ui;
+  stopClock(r.clock); // the time to recall: until the meaning is shown
   r.phase = 'shown';
   const p = previewNow(r.current);
   ui.feedback.replaceChildren(...present(h('p', { class: 'en', text: card.en || '(no meaning on this card)' }), card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null));
@@ -950,21 +1072,25 @@ function reveal() {
 function answer(rating, mistakes) {
   const r = app.session;
   if (!r || !r.current) return;
-  const item = r.current, now = Date.now();
-  const next = rate(item.state || freshState(item.card.id, item.kind, now), rating, now);
-  const entry = { id: newId(now), key: item.key, at: now, rating, mistakes, answer: (r.typed || '').slice(0, 200) };
+  const item = r.current, now = Date.now(), practice = r.mode === 'practice';
+  // Practice again keeps the answer in the log only: the schedule (the item's state) stays as it was
+  const next = practice ? null : rate(item.state || freshState(item.card.id, item.kind, now), rating, now);
+  const entry = { id: newId(now), key: item.key, at: now, rating, mistakes, answer: (r.typed || '').slice(0, 200), via: VIA_OF[r.mode], how: r.how, ...timeOf(r.clock) };
   const wasSeen = r.seen.has(item.key), rightAdded = !wasSeen && rating >= HARD && !mistakes.length ? 1 : 0;
+  const missedAdded = practice && rating === AGAIN && !r.missed.includes(item.card.id);
   // one step of undo: everything needed to put this answer back as if it had not been given
-  r.undo = { items: r.items, item, before: item.state, after: next, logId: entry.id, wasSeen, rightAdded, rating };
+  r.undo = { items: r.items, item, before: item.state, after: next, logId: entry.id, wasSeen, rightAdded, rating, missedAdded };
   r.answered++;
   r.right += rightAdded;
   r.seen.add(item.key);
+  if (missedAdded) r.missed.push(item.card.id); // back first next round
   if (r.mode === 'learn') { // each item once a round; the next round asks again what isn't mastered yet
     r.stateById.set(next.id, next);
     r.items = r.items.slice(1);
-  } else r.items = requeue(r.items.slice(1), item, next, now);
+  } else if (practice) r.items = r.items.slice(1);
+  else r.items = requeue(r.items.slice(1), item, next, now);
   r.current = null;
-  save([{ store: 'states', put: next }, { store: 'log', put: entry }], 'Couldn’t save that answer: ');
+  save([...(next ? [{ store: 'states', put: next }] : []), { store: 'log', put: entry }], 'Couldn’t save that answer: ');
   if (r.items.length) { sayPrompt(r.items[0]); show(r.items[0]); } else drawDone();
 }
 
@@ -992,8 +1118,12 @@ function undo() {
   r.answered--;
   r.right -= u.rightAdded;
   if (!u.wasSeen) r.seen.delete(u.item.key);
-  if (r.stateById) { if (u.before) r.stateById.set(u.before.id, u.before); else r.stateById.delete(u.after.id); }
-  save([{ store: 'log', del: u.logId }, u.before ? { store: 'states', put: u.before } : { store: 'states', del: u.after.id }], 'Couldn’t undo: ');
+  if (u.missedAdded) r.missed = r.missed.filter((id) => id !== u.item.card.id);
+  if (!u.after) save([{ store: 'log', del: u.logId }], 'Couldn’t undo: '); // Practice again: only the log changed
+  else {
+    if (r.stateById) { if (u.before) r.stateById.set(u.before.id, u.before); else r.stateById.delete(u.after.id); }
+    save([{ store: 'log', del: u.logId }, u.before ? { store: 'states', put: u.before } : { store: 'states', del: u.after.id }], 'Couldn’t undo: ');
+  }
   toast(`Took back “${RATING_WORDS[u.rating]}” on ${u.item.card.vi}.`, 2500);
   sayPrompt(r.items[0]);
   if (r.ui && r.ui.card.isConnected) show(r.items[0]);
@@ -1008,7 +1138,7 @@ function undo() {
 function onKey(e) {
   if (/^#flash(\/|$)/.test(location.hash)) { flashKey(e); return; }
   const r = app.session;
-  if (!r || !r.ui || !/^#(review|learn)(\/|$)/.test(location.hash) || e.isComposing || e.keyCode === 229 || e.altKey) return;
+  if (!r || !r.ui || !/^#(review|learn|practice)(\/|$)/.test(location.hash) || e.isComposing || e.keyCode === 229 || e.altKey) return;
   const at = e.target instanceof Element ? e.target : null;
   const inBox = at && at.closest('input, textarea, select');
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
@@ -1036,6 +1166,7 @@ function onKey(e) {
 function drawDone() {
   const r = app.session; // kept until you leave practice, so the last answer can still be undone from here
   if (r && r.mode === 'learn') { drawRoundDone(); return; }
+  if (r && r.mode === 'practice') { drawPracticeDone(); return; }
   setView(
     h('div', { class: 'top' }, h('h1', { text: 'Done for now' })),
     h('div', { class: 'card' },
@@ -1204,7 +1335,7 @@ async function applySync({ p }, label) {
 // ---------- cloud sync (cloud.js): off until an access key is added in Settings ----------
 const CLOUD_EVERY = 5 * 60 * 1000; // coming back to the app syncs again at most this often
 const CLOUD_AFTER_ANSWER = 5 * 60 * 1000; // progress goes up this long after the last answer (and when the app is put away)
-const PRACTICE = ['review', 'learn', 'flash'];
+const PRACTICE = ['review', 'learn', 'practice', 'flash'];
 const routeKey = () => (location.hash.slice(1) || 'sets').split('/')[0];
 const when = (t) => (t ? new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'at an unknown time');
 const errorWords = (e) => (e && e.name === 'AbortError' ? 'GitHub didn’t answer in time.' : String((e && e.message) || e).slice(0, 300));
@@ -1741,6 +1872,7 @@ async function main() {
   // cloud sync, if it's on: now, when the app comes back or comes online (at most every 5 minutes), and progress
   // that is waiting goes up when the app is put away (best effort: the phone may stop it)
   const again = () => { if (Date.now() - app.cloudLast > CLOUD_EVERY) cloudSync(true); };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') app.away++; }); // answer times
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') again();
     else if (app.cloudTimer) { clearTimeout(app.cloudTimer); cloudSendSoon(); }

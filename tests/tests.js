@@ -5,9 +5,9 @@
 import { APP, VERSION } from '../js/config.js';
 import { h } from '../js/ui.js';
 import { makeDb, STORES } from '../js/db.js';
-import { makeBackup, readBackup, SANITIZE, BACKUP_KIND, BACKUP_FORMAT, sanitizeSettings, sanitizeCard, sanitizeState, sanitizeLog, cleanTags, wellFormed } from '../js/io.js';
+import { makeBackup, readBackup, SANITIZE, BACKUP_KIND, BACKUP_FORMAT, sanitizeSettings, sanitizeCard, sanitizeState, sanitizeLog, cleanTags, wellFormed, VIA, HOW, MAX_THINK } from '../js/io.js';
 import { check, analyze, syllables, plain, variants, sameSpelling, codeLabel, retone, letterSwaps, spellingChoices } from '../js/viet.js';
-import { AGAIN, HARD, GOOD, EASY, freshState, rate, preview, spanWords, dayStart, buildSession, requeue, slips, nextDue, lists } from '../js/srs.js';
+import { AGAIN, HARD, GOOD, EASY, freshState, rate, preview, spanWords, dayStart, buildSession, requeue, slips, nextDue, lists, scheduled } from '../js/srs.js';
 import { parseCsv, cardsFromCsv, planImport, planSync, toCsv } from '../js/csv.js';
 import { API, MASTER, PROGRESS, MAX_MASTER, repoName, keyOf, toBase64, fromBase64, readMaster, readProgress, writeProgress, progressSummary, needsReview, trouble, digest, markOf } from '../js/cloud.js';
 import { SAMPLE } from '../js/sample.js';
@@ -15,7 +15,7 @@ import { pickVoice } from '../js/speak.js';
 import { swipeVerdict, watchSwipe, SWIPE_MIN, TAP_MAX } from '../js/swipe.js';
 import {
   REVIEW, ROUND, wordStatus, progress, studySets, setCards, shuffled, learnRound, meaningText, meaningChoices,
-  flashStart, flashCard, flashDone, flashAnswer, flashUndo, flashKeepGoing,
+  flashStart, flashCard, flashDone, flashAnswer, flashUndo, flashKeepGoing, practiceOrder, practiceItems, practiceNext,
 } from '../js/study.js';
 
 const out = document.getElementById('out');
@@ -501,6 +501,47 @@ async function run() {
     ok(f.know.length + f.still.length === 4 && flashKeepGoing(f).order.length === 1, 'every card is in one pile at the end');
     ok(sanitizeSettings({ flashFront: 'en', flashShuffle: true }).flashFront === 'en' && sanitizeSettings({ flashFront: 'fr' }).flashFront === 'vi'
       && sanitizeSettings({ flashShuffle: 'yes' }).flashShuffle === false, 'Flashcards settings: front side from its list, shuffle a yes/no');
+  });
+
+  await test('study 0.8.0: Practice again goes over started words weakest first, and missed words come back first', () => {
+    const cards = deck(6);
+    const weak = (id, kind) => rate(freshState(id, kind, T0), AGAIN, T0); // a miss: the shortest memory
+    const byId = new Map([
+      ['w0:mean', mastered('w0', 'mean')], ['w0:spell', mastered('w0', 'spell')],
+      ['w2:mean', weak('w2', 'mean')], ['w2:spell', mastered('w2', 'spell')],
+      ['w4:mean', mastered('w4', 'mean')],
+    ]);
+    ok(byId.get('w2:mean').stability < byId.get('w0:mean').stability, 'the made-up weak word really is weaker');
+    const order = practiceOrder(cards, byId, both).map((c) => c.id);
+    ok(order.join() === 'w2,w4,w0' || order.join() === 'w2,w0,w4', 'started words only, the weakest first: ' + order.join());
+    ok(order[0] === 'w2' && !order.includes('w1') && !order.includes('w5'), 'never-practised words stay out');
+    const meanOnly = sanitizeSettings({ spell: false });
+    ok(practiceOrder(cards, new Map(), meanOnly).length === 0, 'nothing started: nothing to practise');
+    const items = practiceItems([cards[2], cards[4]], byId, both);
+    ok(items.map((i) => i.key).join() === 'w2:spell,w4:spell,w2:mean,w4:mean', 'each word once per kind, writing first: ' + items.map((i) => i.key).join());
+    ok(items[1].state === null && items[0].state === byId.get('w2:spell'), 'each question carries its saved state (null when that way is new)');
+    ok(practiceItems([cards[2]], byId, meanOnly).map((i) => i.key).join() === 'w2:mean', 'kinds switched off are not asked');
+    const queue = deck(10);
+    const next = practiceNext(queue, ROUND, ['w3', 'w9']).map((c) => c.id);
+    ok(next.join() === 'w3,w7,w8,w9', 'a missed word in the round comes back first; one not reached yet keeps its place: ' + next.join());
+    ok(practiceNext(queue.slice(0, 3), 3, []).length === 0, 'no misses in the last round: done');
+  });
+
+  await test('records 0.8.0: answers keep where, how and how long; Practice and Flashcards never count as scheduled work', () => {
+    const base = { id: 'l1', key: 'a1:mean', at: 5, rating: 3, mistakes: [], answer: '' };
+    const l = sanitizeLog({ ...base, via: 'practice', how: 'pick', front: 'en', ms: 2300 });
+    ok(l.via === 'practice' && l.how === 'pick' && l.front === 'en' && l.ms === 2300, JSON.stringify(l));
+    const bad = sanitizeLog({ ...base, via: 'tv', how: 'guess', front: 'fr', ms: -1 });
+    ok(bad && !('via' in bad) && !('how' in bad) && !('front' in bad) && !('ms' in bad), 'unknown values are dropped, the answer kept: ' + JSON.stringify(bad));
+    ok(!('ms' in sanitizeLog({ ...base, ms: MAX_THINK + 1 })) && !('ms' in sanitizeLog({ ...base, ms: 1.5 })) && sanitizeLog({ ...base, ms: 0 }).ms === 0, 'times: whole milliseconds up to a break');
+    const old = sanitizeLog(base);
+    ok(Object.keys(old).join() === 'id,key,at,rating,mistakes,answer', 'an answer from before 0.8.0 reads as it was: ' + Object.keys(old).join());
+    ok(VIA.join() === 'today,learn,practice,flash' && HOW.join() === 'pick,type,self,sort', 'the lists the app writes from');
+    ok(scheduled({}) && scheduled({ via: 'today' }) && scheduled({ via: 'learn' }) && !scheduled({ via: 'practice' }) && !scheduled({ via: 'flash' }), 'which answers moved the schedule');
+    const cards = [{ id: 'c1', vi: 'một', en: 'one', note: '', tags: [], added: T0 - DAY, order: 0, source: 'test' }];
+    const log = ['today', 'learn', 'practice', 'flash', undefined].map((via, i) => ({ id: 'x' + i, at: T0 - MIN, mistakes: [], ...(via ? { via } : {}) }));
+    const s = buildSession({ cards, states: [], log, settings: sanitizeSettings({}), now: T0 });
+    ok(s.doneToday === 3, '"answered today" leaves out Practice again and Flashcards: ' + s.doneToday);
   });
 
   await test('review 0.5.0: hostile tags, memory states and punctuation-only words are made safe', () => {

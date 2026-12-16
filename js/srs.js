@@ -32,6 +32,9 @@ function toStored(c, cardId, kind, introduced) {
   };
 }
 
+/** An answer that moved the schedule: not Practice again or Flashcards, which are kept in the log only (v0.8.0). */
+export const scheduled = (l) => l.via !== 'practice' && l.via !== 'flash';
+
 /** The state of an item never practised (not saved until it is answered once). */
 export function freshState(cardId, kind, now) { return toStored(createEmptyCard(new Date(now)), cardId, kind, now); }
 
@@ -130,7 +133,8 @@ export function buildSession({ cards, states, log = [], settings, now }) {
   const dueOf = (kind) => due.filter((s) => s.kind === kind).map((s) => ({ key: s.id, card: cardById.get(s.card), kind, state: s }));
   // all writing first, then all meaning, so a phone's keyboard stays up through the typing part
   const items = [...dueOf('spell'), ...fresh('spell'), ...dueOf('mean'), ...fresh('mean')];
-  return { items, due: due.length, fresh: items.length - due.length, newCards: newCards.length, doneToday: log.filter((l) => l.at >= start && l.at < end).length, newFrom: from, waiting };
+  const done = log.filter((l) => scheduled(l) && l.at >= start && l.at < end).length;
+  return { items, due: due.length, fresh: items.length - due.length, newCards: newCards.length, doneToday: done, newFrom: from, waiting };
 }
 
 /** After an answer: put the item back in the session if it is due again soon (a learning step), a few items later. */
