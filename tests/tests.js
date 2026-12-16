@@ -531,7 +531,7 @@ async function run() {
     ok(plan.add.length === 1 && plan.add[0].vi === '?!' && plan.dupes === 1 && plan.tagged.length === 1 && plan.tagged[0].tags.join('|') === 'Old|New', 'punctuation-only words: ' + JSON.stringify(plan));
   });
 
-  await test('sync: a list file adds new words, updates words here, keeps history and order, and deletes nothing', () => {
+  await test('sync: a list file adds new words, updates words here, keeps history and order, and deletes nothing unmarked', () => {
     const card = (id, vi, en, tags, order, note = '') => ({ id, vi, en, note, tags, added: T0, order, source: 'test' });
     const here = [card('a', 'ăn', 'to eat', ['A'], 0), card('b', 'xin chào', 'hi', ['A', 'B'], 1), card('c', 'tự gõ', 'typed here', ['C'], 2)];
     const file = cardsFromCsv('vi,en,note,tags\nXin chào,hello,said to elders,"B; D"\nnhà,house,,D\năn,to eat,,A\nnhà,,,E\n').cards;
@@ -539,7 +539,7 @@ async function run() {
     ok(p.add.length === 1 && p.add[0].vi === 'nhà' && p.add[0].order === 1 && p.add[0].tags.join('|') === 'D|E' && p.add[0].en === 'house', 'one new word, in file order, with every row\'s lists: ' + JSON.stringify(p.add));
     const b = p.update.find((c) => c.id === 'b');
     ok(b && b.vi === 'Xin chào' && b.en === 'hello' && b.note === 'said to elders' && b.tags.join('|') === 'B|D' && b.order === 0 && b.added === T0, 'a word here takes the file\'s text and lists, keeps its id: ' + JSON.stringify(b));
-    ok(JSON.stringify(p.counts) === JSON.stringify({ add: 1, spelling: 1, meaning: 1, note: 1, lists: 1 }), 'counts ' + JSON.stringify(p.counts));
+    ok(JSON.stringify(p.counts) === JSON.stringify({ add: 1, spelling: 1, meaning: 1, note: 1, lists: 1, remove: 0 }) && !p.remove.length, 'counts ' + JSON.stringify(p.counts));
     const lists = Object.fromEntries(p.lists.map((l) => [l.tag, l.plus + '/' + l.minus]));
     ok(lists.A === '0/1' && lists.D === '2/0' && lists.E === '1/0' && !lists.B && !lists.C, 'list changes ' + JSON.stringify(lists));
     const a = p.update.find((c) => c.id === 'a'), c = p.update.find((x) => x.id === 'c');
@@ -553,6 +553,27 @@ async function run() {
     // an empty file changes no words, only places
     const none = planSync(here, []);
     ok(!none.add.length && none.update.every((u) => u.en === here.find((x) => x.id === u.id).en) && none.notInFile === 3, 'an empty file changes nothing but order');
+  });
+
+  await test('sync: only words marked in the delete column are deleted, and Import never adds a marked word', () => {
+    // reading the column: any mark but blank / no / 0 / false; the Vietnamese header names work too; no header, no marks
+    const read = cardsFromCsv('vi,en,note,tags,delete\năn,,,,x\nnhà,house,,D,\nxin chào,,,,no\ncon mèo,cat,,,Yes\nđi,,,,0\n').cards;
+    ok(read.map((c) => (c.del ? 1 : 0)).join('') === '10010', 'marks read: ' + JSON.stringify(read));
+    ok(cardsFromCsv('Vietnamese,English,Xóa\năn,to eat,x\n').cards[0].del === true, 'the header Xóa names the delete column');
+    ok(!cardsFromCsv('ăn,to eat,,A,x\n').cards[0].del, 'without a header row a fifth column means nothing');
+    const card = (id, vi, en, tags, order) => ({ id, vi, en, note: '', tags, added: T0, order, source: 'test' });
+    const here = [card('a', 'ăn', 'to eat', ['A'], 0), card('b', 'xin chào', 'hi', ['A', 'B'], 1), card('c', 'tự gõ', 'typed here', ['C'], 2), card('d', 'Ăn', 'eat (copy)', ['A'], 3)];
+    const file = cardsFromCsv('vi,en,note,tags,delete\năn,,,,x\nnhà,house,,D,\ncon mèo,cat,,,x\nxin chào,hi,,A; B,\năn,to eat,,A,\n').cards;
+    const p = planSync(here, file);
+    ok(p.remove.map((c) => c.id).join('|') === 'a|d' && p.counts.remove === 2, 'a marked word goes, every copy, and the mark beats its unmarked row: ' + JSON.stringify(p.remove));
+    ok(p.add.length === 1 && p.add[0].vi === 'nhà' && p.add[0].order === 0, 'a marked word not here is never added: ' + JSON.stringify(p.add));
+    ok(!p.update.some((u) => u.id === 'a' || u.id === 'd') && !p.update.length, 'nothing else changes (the others keep their places): ' + JSON.stringify(p.update));
+    ok(p.notInFile === 1 && Object.fromEntries(p.lists.map((l) => [l.tag, l.plus + '/' + l.minus])).A === '0/2', 'the word left out of the file stays; list A loses the two deleted words');
+    const after = here.filter((x) => !p.remove.includes(x)).concat(p.add.map((x, i) => ({ ...x, id: 'n' + i, added: T0 })));
+    const again = planSync(after, file);
+    ok(!again.add.length && !again.update.length && !again.remove.length, 'syncing the same file again does nothing: ' + JSON.stringify(again.counts));
+    const imp = planImport([card('b', 'xin chào', 'hi', ['A'], 0)], file);
+    ok(imp.add.map((c) => c.vi).join('|') === 'nhà' && imp.dupes === 1 && imp.tagged[0].tags.join('|') === 'A|B' && imp.add.every((c) => !c.del), 'Import adds nhà only, skips every marked word: ' + JSON.stringify(imp));
   });
 
   await test('release: the service worker caches this version, and every file it lists is served', async () => {

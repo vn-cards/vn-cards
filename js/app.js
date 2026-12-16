@@ -1074,7 +1074,7 @@ async function renderCards() {
         cards.length ? h('button', { type: 'button', onclick: (e) => exportCsv(e.currentTarget, cards) }, 'Export CSV') : null,
         hasSample ? null : h('button', { type: 'button', onclick: (e) => loadSample(e.currentTarget) }, 'Add sample words')),
       h('p', { class: 'hint', text: 'CSV columns: vi, en, note, tags (a header row with those names, or Vietnamese / English / Notes / Section). A word already here isn’t added twice; it joins the file’s lists (its tags).' }),
-      h('p', { class: 'hint', text: 'Sync lists: pick your master list file and your cards change to match it: new words, meanings, notes, lists and order. You see what changes first. Nothing is deleted, and practice history stays.' })),
+      h('p', { class: 'hint', text: 'Sync lists: pick your master list file and your cards change to match it: new words, meanings, notes, lists and order. You see what changes first. Words the file leaves out stay; only words marked in its delete column are deleted. Every word kept keeps its practice history.' })),
     cards.length ? q : null,
     list.els,
   );
@@ -1110,8 +1110,9 @@ async function importCsv(f) {
 }
 
 /**
- * Sync lists: make the cards match a master list file (csv.planSync). Says what will change first; deletes nothing,
- * and practice history stays (it's kept by the card's id, which a synced word keeps).
+ * Sync lists: make the cards match a master list file (csv.planSync). Says what will change first. Deletes only the
+ * words the file marks in its delete column, naming them first (with their practice states, as deleteCard does); every
+ * other word's practice history stays (it's kept by the card's id, which a synced word keeps).
  */
 async function syncCsv(f) {
   if (f.size > 5 * 1024 * 1024) { toast('That file is larger than 5 MB: too big for a word list.'); return; }
@@ -1121,25 +1122,31 @@ async function syncCsv(f) {
   const p = planSync(existing, incoming);
   const n = p.counts;
   const changed = [['spelling', n.spelling], ['meaning', n.meaning], ['note', n.note]].filter(([, k]) => k).map(([w, k]) => plural(k, w));
-  if (!p.add.length && !changed.length && !n.lists && !p.order) { toast(`Already in step with “${f.name}”.`, 4000); return; }
+  if (!p.add.length && !changed.length && !n.lists && !p.order && !n.remove) { toast(`Already in step with “${f.name}”.`, 4000); return; }
   const top = [...p.lists].sort((a, b) => b.plus + b.minus - (a.plus + a.minus)).slice(0, 6)
     .map((l) => `“${l.tag}” ${[l.plus ? '+' + l.plus : '', l.minus ? '−' + l.minus : ''].filter(Boolean).join(' ')}`);
+  const doomed = [...new Set(p.remove.map((c) => c.vi))];
   const say = [
     `Sync with “${f.name}”:`,
+    n.remove ? `⚠ Delete ${plural(n.remove, 'word')} and ${n.remove === 1 ? 'its' : 'their'} practice history: ${doomed.slice(0, 8).join(', ')}${doomed.length > 8 ? `, and ${doomed.length - 8} more` : ''}.` : '',
     p.add.length ? `• Add ${plural(p.add.length, 'new word')}.` : '• No new words.',
     changed.length ? `• Change ${changed.join(', ')}.` : '',
     top.length ? `• Lists: ${top.join(', ')}${p.lists.length > 6 ? `, and ${p.lists.length - 6} more` : ''}.` : '',
-    !p.add.length && !changed.length && !top.length ? '• Only the order changes.' : '',
+    !p.add.length && !changed.length && !top.length && !n.remove ? '• Only the order changes.' : '',
     p.notInFile ? `• ${plural(p.notInFile, 'word')} here ${p.notInFile === 1 ? 'isn’t' : 'aren’t'} in the file: kept as ${p.notInFile === 1 ? 'it is' : 'they are'}.` : '',
     skipped ? `• Left out: ${skipped} unreadable.` : '',
   ].filter(Boolean).join('\n');
-  if (!confirm(`${say}\n\nNothing is deleted, and practice history stays. Go ahead?`)) return;
+  const end = n.remove
+    ? 'Only the marked words are deleted; a backup made before now is the only way to get them back. Every other word keeps its practice history. Go ahead?'
+    : 'Nothing is deleted, and practice history stays. Go ahead?';
+  if (!confirm(`${say}\n\n${end}`)) return;
   const now = Date.now();
   const recs = p.add.map((c) => sanitizeCard({ ...c, id: newId(now), added: now, source: 'sync' })).filter(Boolean);
   const upd = p.update.map((c) => sanitizeCard(c)).filter(Boolean);
-  await db.batch([...recs, ...upd].map((r) => ({ store: 'cards', put: r })));
+  const dels = p.remove.flatMap((c) => [{ store: 'cards', del: c.id }, ...KINDS.map((k) => ({ store: 'states', del: `${c.id}:${k}` }))]);
+  await db.batch([...[...recs, ...upd].map((r) => ({ store: 'cards', put: r })), ...dels]);
   requestPersist();
-  toast(`Synced: ${plural(recs.length, 'new word')}, ${plural(upd.length, 'word')} updated or moved.`, 6000);
+  toast(`Synced: ${[plural(recs.length, 'new word'), `${plural(upd.length, 'word')} updated or moved`, n.remove ? `${n.remove} deleted` : ''].filter(Boolean).join(', ')}.`, 6000);
   route();
 }
 

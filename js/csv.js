@@ -11,7 +11,10 @@ const HEADERS = {
   en: ['en', 'english', 'meaning', 'back', 'definition', 'nghĩa', 'nghia'],
   note: ['note', 'notes', 'extra', 'example', 'ghi chú'],
   tags: ['tags', 'tag', 'section', 'deck', 'topic'],
+  // a mark here (x, yes, delete…) asks Sync to delete the word; Import never adds a marked row
+  del: ['delete', 'remove', 'xoá', 'xóa'],
 };
+const NOT_MARKED = ['', 'no', 'n', '0', 'false', 'không', 'khong'];
 
 /** Rows of fields. Handles quotes ("a, b"), doubled quotes (""), line breaks inside quotes, CRLF and a BOM. */
 export function parseCsv(text) {
@@ -40,7 +43,10 @@ export function parseCsv(text) {
   return rows;
 }
 
-/** CSV text → { cards: [{ vi, en, note, tags }], skipped, header (true if a header row was found) }. */
+/**
+ * CSV text → { cards: [{ vi, en, note, tags, del? }], skipped, header (true if a header row was found) }. del: true marks
+ * a row whose delete column holds anything but blank / no / 0 / false (only read when the header names that column).
+ */
 export function cardsFromCsv(text) {
   const rows = parseCsv(text);
   if (!rows.length) return { cards: [], skipped: 0, header: false };
@@ -58,7 +64,9 @@ export function cardsFromCsv(text) {
     const get = (k) => (at[k] !== undefined && r[at[k]] !== undefined ? unguard(r[at[k]].normalize('NFC').trim()) : '');
     const vi = get('vi').replace(/\s+/g, ' ');
     if (!vi || vi.length > MAX_WORD) { skipped++; continue; }
-    cards.push({ vi, en: get('en').slice(0, MAX_MEANING), note: get('note').slice(0, MAX_TEXT), tags: cleanTags(get('tags')) });
+    const card = { vi, en: get('en').slice(0, MAX_MEANING), note: get('note').slice(0, MAX_TEXT), tags: cleanTags(get('tags')) };
+    if (header && !NOT_MARKED.includes(clean(get('del')))) card.del = true;
+    cards.push(card);
   }
   return { cards, skipped, header };
 }
@@ -67,7 +75,7 @@ export function cardsFromCsv(text) {
  * Which incoming cards are new: { add, dupes, tagged }. A card is a duplicate if its Vietnamese matches one already
  * here (or one earlier in the same file). A duplicate is not added twice, but it joins the file's lists (its tags):
  * `tagged` = cards already here whose tags grew, carrying the merged tags. Their meaning, note and practice history
- * stay as they are.
+ * stay as they are. A word the file marks for deletion (del, on any of its rows) is left out: Import only adds.
  */
 export function planImport(existing, incoming) {
   // a word that is only punctuation cleans to '', so it matches on its own text instead (else "?!" would match "…")
@@ -76,8 +84,10 @@ export function planImport(existing, incoming) {
   for (const c of existing) byWord.set(key(c.vi), { card: c, tags: c.tags || [], old: true });
   const fresh = [];
   let dupes = 0;
+  const marked = new Set(incoming.filter((c) => c.del).map((c) => key(c.vi)));
   for (const c of incoming) {
     const k = key(c.vi);
+    if (marked.has(k)) continue;
     const hit = byWord.get(k);
     if (hit) { dupes++; hit.tags = cleanTags([...hit.tags, ...(c.tags || [])]); continue; }
     const e = { card: c, tags: c.tags || [], old: false };
@@ -97,29 +107,38 @@ export function planImport(existing, incoming) {
  *   - a word not here is added;
  *   - a word here takes the file's spelling, meaning, note and lists; its id, and so its practice history, stays;
  *   - order follows the file (it decides which new words come first). Words here that the file doesn't have keep
- *     everything but their place: they move after the file's words, in their own order.
- * Nothing is ever deleted. A word repeated in the file gets every row's lists and the first row's text.
+ *     everything but their place: they move after the file's words, in their own order;
+ *   - a word whose row is marked for deletion (del) is deleted here, every copy of it; the mark wins over an unmarked
+ *     row for the same word, and a marked word that isn't here is ignored (never added).
+ * Nothing else is ever deleted: a word the file leaves out stays. A word repeated in the file gets every row's lists
+ * and the first row's text.
  * existing: cards here, in their order. incoming: cardsFromCsv's cards.
- * Returns { add (new cards: vi, en, note, tags, order), update (whole cards here that change), counts: { add, spelling,
- * meaning, note, lists }, lists: [{ tag, plus, minus }] (words joining or leaving each list), notInFile, order (count
- * of cards that only move) }.
+ * Returns { add (new cards: vi, en, note, tags, order), update (whole cards here that change), remove (whole cards
+ * here to delete), counts: { add, spelling, meaning, note, lists, remove }, lists: [{ tag, plus, minus }] (words
+ * joining or leaving each list), notInFile, order (count of cards that only move) }.
  */
 export function planSync(existing, incoming) {
   const key = (vi) => clean(vi) || vi;
-  const file = new Map();
+  const file = new Map(), marked = new Set();
   for (const c of incoming) {
     const k = key(c.vi);
+    if (c.del) { marked.add(k); continue; }
     const e = file.get(k);
     if (e) e.tags = cleanTags([...e.tags, ...(c.tags || [])]);
     else file.set(k, { vi: c.vi, en: c.en || '', note: c.note || '', tags: c.tags || [] });
   }
+  for (const k of marked) file.delete(k);
   const here = new Map();
   for (const c of existing) if (!here.has(key(c.vi))) here.set(key(c.vi), c); // a word here twice: the first one syncs
 
   const add = [], update = [];
-  const counts = { add: 0, spelling: 0, meaning: 0, note: 0, lists: 0 };
+  const counts = { add: 0, spelling: 0, meaning: 0, note: 0, lists: 0, remove: 0 };
   const lists = new Map();
   const bump = (tag, way) => { const d = lists.get(tag) || { tag, plus: 0, minus: 0 }; d[way]++; lists.set(tag, d); };
+  const remove = existing.filter((c) => marked.has(key(c.vi)));
+  counts.remove = remove.length;
+  remove.forEach((c) => (c.tags || []).forEach((t) => bump(t, 'minus')));
+  const gone = new Set(remove);
   let order = 0, moved = 0;
   const synced = new Set();
   for (const [k, f] of file) {
@@ -145,12 +164,12 @@ export function planSync(existing, incoming) {
   }
   let notInFile = 0;
   for (const c of existing) {
-    if (synced.has(c)) continue;
+    if (synced.has(c) || gone.has(c)) continue;
     notInFile++;
     if (c.order !== order) { update.push({ ...c, order }); moved++; }
     order++;
   }
-  return { add, update, counts, lists: [...lists.values()], notInFile, order: moved };
+  return { add, update, remove, counts, lists: [...lists.values()], notInFile, order: moved };
 }
 
 // A spreadsheet runs a cell that starts with = + - or @ (or a tab or line break before one) as a formula, even inside
