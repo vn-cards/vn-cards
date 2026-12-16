@@ -1,7 +1,7 @@
 // app.js: screens and wiring. Routes: #sets (home: your sets), #set/<tag> (one set; no tag = all words),
 // #flash/<tag> (Flashcards), #learn/<tag> (Learn rounds), #practice/<tag> (Practice again: rounds that never change the
 // schedule), #today (the schedule: counts, start), #review (practice),
-// #cards (list, search, import, export), #card/<id> (add or edit one), #settings.
+// #cards (search, list; import, export and Sync lists under Files), #card/<id> (add or edit one), #settings.
 // All text is set with textContent (never innerHTML).
 
 import { APP, VERSION } from './config.js';
@@ -1214,22 +1214,28 @@ async function renderCards() {
     });
     return input;
   };
-  const file = picker('Import cards from a CSV file', importCsv);
-  const syncFile = picker('Sync lists from a master list file', syncCsv);
   const hasSample = cards.some((c) => c.source === 'sample');
+  // With cloud sync on, the master list comes from the repository by itself, so the file version of Sync lists is
+  // left out (a picked file could only be an older copy). The file tools sit closed under the search, not after the
+  // list: the list loads more as you scroll, so its end keeps moving. An empty deck opens them.
+  const cloudOn = !!(await cloudSetup());
+  const files = h('details', { class: 'card files', open: !cards.length },
+    h('summary', { text: cloudOn ? 'Files: import or export a CSV' : 'Files: import, export, sync lists' }),
+    h('div', { class: 'row' },
+      h('label', { class: 'btn file' }, 'Import CSV…', picker('Import cards from a CSV file', importCsv)),
+      cloudOn ? null : h('label', { class: 'btn file' }, 'Sync lists…', picker('Sync lists from a master list file', syncCsv)),
+      cards.length ? h('button', { type: 'button', onclick: (e) => exportCsv(e.currentTarget, cards) }, 'Export CSV') : null,
+      hasSample ? null : h('button', { type: 'button', onclick: (e) => loadSample(e.currentTarget) }, 'Add sample words')),
+    h('p', { class: 'hint', text: 'CSV columns: vi, en, note, tags (a header row with those names, or Vietnamese / English / Notes / Section). A word already here isn’t added twice; it joins the file’s lists (its tags).' }),
+    h('p', { class: 'hint', text: cloudOn
+      ? 'Your master list syncs by itself from your repository (Settings → Cloud sync), so there’s no Sync lists button here.'
+      : 'Sync lists: pick your master list file and your cards change to match it: new words, meanings, notes, lists and order. You see what changes first. Words the file leaves out stay; only words marked in its delete column are deleted. Every word kept keeps its practice history.' }));
+  const add = h('a', { class: 'btn primary', href: '#card/new' }, 'Add a word');
 
   setView(
     h('div', { class: 'top' }, h('h1', { text: 'Cards' }), h('span', { text: plural(cards.length, 'card') })),
-    h('div', { class: 'card' },
-      h('div', { class: 'row' },
-        h('a', { class: 'btn primary', href: '#card/new' }, 'Add a word'),
-        h('label', { class: 'btn file' }, 'Import CSV…', file),
-        h('label', { class: 'btn file' }, 'Sync lists…', syncFile),
-        cards.length ? h('button', { type: 'button', onclick: (e) => exportCsv(e.currentTarget, cards) }, 'Export CSV') : null,
-        hasSample ? null : h('button', { type: 'button', onclick: (e) => loadSample(e.currentTarget) }, 'Add sample words')),
-      h('p', { class: 'hint', text: 'CSV columns: vi, en, note, tags (a header row with those names, or Vietnamese / English / Notes / Section). A word already here isn’t added twice; it joins the file’s lists (its tags).' }),
-      h('p', { class: 'hint', text: 'Sync lists: pick your master list file and your cards change to match it: new words, meanings, notes, lists and order. You see what changes first. Words the file leaves out stay; only words marked in its delete column are deleted. Every word kept keeps its practice history.' })),
-    cards.length ? q : null,
+    h('div', { class: 'row searchrow' }, cards.length ? h('div', { class: 'grow' }, q) : null, add),
+    files,
     list.els,
   );
 }

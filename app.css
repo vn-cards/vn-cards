@@ -176,6 +176,10 @@ ul.plain li { padding: 4px 0; }
 
 /* ---------- Sets ---------- */
 .row.between { justify-content: space-between; flex-wrap: nowrap; }
+.searchrow { flex-wrap: nowrap; margin: 12px 0; }
+details.files { padding-top: 0; padding-bottom: 0; }
+details.files > summary { cursor: pointer; padding: 12px 0; color: var(--text-2); } /* 44px to tap */
+details.files[open] { padding-bottom: 12px; }
 a.back { display: inline-block; padding: 10px 0; text-decoration: none; }
 h2.section { margin: 20px 0 0; }
 .today-line b { font-size: 1.05rem; }
