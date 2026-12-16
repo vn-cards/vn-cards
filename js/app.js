@@ -8,6 +8,7 @@ import { h, view, setView, toast, stamp, shareOrDownload } from './ui.js';
 import { db } from './db.js';
 import {
   makeBackup, readBackup, sanitizeSettings, sanitizeCard, SETTING_DEFAULTS, KINDS, MAX_WORD, MAX_MEANING, MAX_TEXT, newId, wellFormed,
+  cleanWord,
 } from './io.js';
 import { check, clean, plain, codeLabel, spellingChoices } from './viet.js';
 import { AGAIN, HARD, GOOD, EASY, rate, preview, spanWords, buildSession, requeue, freshState, nextDue, slips, lists } from './srs.js';
@@ -33,8 +34,9 @@ const app = {
   pendingLearn: null, // a set's cards and states, worked out when the set is drawn, so Learn can start inside the tap
   flash: null, // the Flashcards pass under way: { tag, f (study.js), flipped }; kept while the app is open
   cardQuery: '',
-  listMem: new Map(), // per page with a long list (Cards, a set): { shown, y, ul }, kept while the app is open
+  listMem: new Map(), // per page with a long list (Cards, a set): { shown, y }, kept while the app is open
   listOnScreen: null, // the memory of the long list on screen now
+  listUl: null, // that list's element (only this one is kept: the memory holds no page)
   listWatch: null, // its IntersectionObserver
   here: null, // the list page on screen (Cards or a set), so a card opened from it returns there
   backTo: { hash: '#cards', name: 'Cards' }, // where saving or deleting a card goes back to
@@ -87,7 +89,7 @@ function markTab(name) {
 function settle() {
   if (location.hash !== app.lastRoute) {
     const m = app.listOnScreen;
-    view().scrollTop = m && m.ul.isConnected ? m.y : 0; // a long list comes back where you left it
+    view().scrollTop = m && app.listUl.isConnected ? m.y : 0; // a long list comes back where you left it
   }
   app.lastRoute = location.hash;
   const want = view().querySelector('[data-autofocus]:not([hidden])');
@@ -99,7 +101,7 @@ async function route() {
   const key = Object.hasOwn(routes, name) ? name : 'sets';
   if (key !== 'review' && key !== 'learn') app.session = null; // leaving practice ends it; Today works out what's left
   const m = app.listOnScreen;
-  if (m && m.ul.isConnected) m.y = view().scrollTop; // where you were, even if no scroll event has come yet
+  if (m && app.listUl.isConnected) m.y = view().scrollTop; // where you were, even if no scroll event has come yet
   if (key === 'card' && app.here) app.backTo = app.here; // a card opened from Cards or a set goes back there
   app.here = null;
   markTab(key);
@@ -126,7 +128,7 @@ function growingList(key, cls, row, noteFor) {
   const ul = h('ul', { class: 'list ' + cls });
   const note = h('p', { class: 'hint' });
   const end = h('div', { class: 'list-end' });
-  mem.ul = ul;
+  app.listUl = ul;
   app.listOnScreen = mem;
   let items = [], n = 0;
   const grow = (upTo) => {
@@ -1082,7 +1084,7 @@ async function renderCards() {
 
 async function importCsv(f) {
   if (f.size > 5 * 1024 * 1024) { toast('That file is larger than 5 MB: too big for a word list.'); return; }
-  const { cards: incoming, skipped, header } = cardsFromCsv(await f.text());
+  const { cards: incoming, skipped, header, cut } = cardsFromCsv(await f.text());
   const existing = await db.all('cards');
   const { add, dupes, tagged } = planImport(existing, incoming);
   if (!add.length && !tagged.length) {
@@ -1097,13 +1099,14 @@ async function importCsv(f) {
     dupes ? `Already here: ${plural(dupes, 'word')}, not added twice.` : '',
     tagged.length ? `${tagged.length} of them ${joins} ${names}; their meaning, note and practice stay as they are.` : '',
     skipped ? `Left out: ${skipped} unreadable.` : '',
+    cut ? CUT_NOTE : '',
   ].filter(Boolean).join(' ');
   const how = header ? '' : '\n\nNo header row found, so the columns were read as: Vietnamese, meaning, note, tags.';
   if (!confirm(`${say}${how}\n\nGo ahead?`)) return;
   const now = Date.now(), order = maxOrder(existing) + 1;
   const recs = add.map((c, i) => sanitizeCard({ ...c, id: newId(now), added: now, order: order + i, source: 'import' })).filter(Boolean);
   const upd = tagged.map((c) => sanitizeCard(c)).filter(Boolean);
-  await db.batch([...recs, ...upd].map((r) => ({ store: 'cards', put: r })));
+  if (!(await write([...recs, ...upd].map((r) => ({ store: 'cards', put: r })), 'Couldn’t import'))) return;
   requestPersist();
   toast([recs.length ? `Added ${plural(recs.length, 'card')}.` : '', upd.length ? `${plural(upd.length, 'word')} already here joined ${names}.` : ''].filter(Boolean).join(' '), 6000);
   route();
@@ -1116,38 +1119,78 @@ async function importCsv(f) {
  */
 async function syncCsv(f) {
   if (f.size > 5 * 1024 * 1024) { toast('That file is larger than 5 MB: too big for a word list.'); return; }
-  const { cards: incoming, skipped, header } = cardsFromCsv(await f.text());
+  const { cards: incoming, skipped, header, cols, odd, cut } = cardsFromCsv(await f.text());
   if (!header || !incoming.length) { toast('Sync needs a list file with a header row (vi, en, note, tags) and at least one word.', 6000); return; }
+  const name = shortText(f.name, 60);
   const existing = (await db.all('cards')).sort(byOrder);
-  const p = planSync(existing, incoming);
+  const p = planSync(existing, incoming, cols);
   const n = p.counts;
   const changed = [['spelling', n.spelling], ['meaning', n.meaning], ['note', n.note]].filter(([, k]) => k).map(([w, k]) => plural(k, w));
-  if (!p.add.length && !changed.length && !n.lists && !p.order && !n.remove) { toast(`Already in step with “${f.name}”.`, 4000); return; }
+  const cleared = [['meaning', n.clearMeaning], ['note', n.clearNote]].filter(([, k]) => k).map(([w, k]) => plural(k, w));
+  const absent = [['en', 'meanings'], ['note', 'notes'], ['tags', 'lists']].filter(([k]) => !cols.includes(k)).map(([, w]) => w);
+  // things worth knowing even when nothing changes
+  const notes = [
+    p.unmatched.length ? `Marked for deletion but not here, so nothing to delete: ${nameList(p.unmatched)}.` : '',
+    odd.length ? `${plural(odd.length, 'row')} ${odd.length === 1 ? 'has' : 'have'} a delete mark that isn’t x or yes (such as “${shortText(odd[0], 20)}”): kept, not deleted.` : '',
+    skipped ? `Left out: ${skipped} unreadable.` : '',
+    cut ? CUT_NOTE : '',
+  ].filter(Boolean);
+  if (!p.add.length && !changed.length && !cleared.length && !n.lists && !p.order && !n.remove) {
+    toast([`Already in step with “${name}”.`, ...notes].join(' '), notes.length ? 10000 : 4000);
+    return;
+  }
   const top = [...p.lists].sort((a, b) => b.plus + b.minus - (a.plus + a.minus)).slice(0, 6)
     .map((l) => `“${l.tag}” ${[l.plus ? '+' + l.plus : '', l.minus ? '−' + l.minus : ''].filter(Boolean).join(' ')}`);
   const doomed = [...new Set(p.remove.map((c) => c.vi))];
+  const copies = n.remove > doomed.length ? ` (${n.remove} cards, counting copies)` : '';
   const say = [
-    `Sync with “${f.name}”:`,
-    n.remove ? `⚠ Delete ${plural(n.remove, 'word')} and ${n.remove === 1 ? 'its' : 'their'} practice history: ${doomed.slice(0, 8).join(', ')}${doomed.length > 8 ? `, and ${doomed.length - 8} more` : ''}.` : '',
+    `Sync with “${name}”:`,
+    n.remove ? `⚠ Delete ${plural(doomed.length, 'word')}${copies} and ${n.remove === 1 ? 'its' : 'their'} practice history: ${nameList(doomed)}.` : '',
     p.add.length ? `• Add ${plural(p.add.length, 'new word')}.` : '• No new words.',
     changed.length ? `• Change ${changed.join(', ')}.` : '',
+    cleared.length ? `• Clear ${cleared.join(', ')} (blank in the file).` : '',
+    absent.length ? `• The file has no column for ${absent.join(' or ')}: ${absent.length === 1 ? 'they stay' : 'those stay'} as they are here.` : '',
     top.length ? `• Lists: ${top.join(', ')}${p.lists.length > 6 ? `, and ${p.lists.length - 6} more` : ''}.` : '',
-    !p.add.length && !changed.length && !top.length && !n.remove ? '• Only the order changes.' : '',
-    p.notInFile ? `• ${plural(p.notInFile, 'word')} here ${p.notInFile === 1 ? 'isn’t' : 'aren’t'} in the file: kept as ${p.notInFile === 1 ? 'it is' : 'they are'}.` : '',
-    skipped ? `• Left out: ${skipped} unreadable.` : '',
+    !p.add.length && !changed.length && !cleared.length && !top.length && !n.remove ? '• Only the order changes.' : '',
+    p.notInFile ? `• ${plural(p.notInFile, 'word')} here ${p.notInFile === 1 ? 'isn’t' : 'aren’t'} in the file: kept, after the file’s words.` : '',
+    ...notes.map((x) => `• ${x}`),
   ].filter(Boolean).join('\n');
   const end = n.remove
     ? 'Only the marked words are deleted; a backup made before now is the only way to get them back. Every other word keeps its practice history. Go ahead?'
-    : 'Nothing is deleted, and practice history stays. Go ahead?';
+    : 'No word is deleted, and practice history stays. Go ahead?';
   if (!confirm(`${say}\n\n${end}`)) return;
   const now = Date.now();
   const recs = p.add.map((c) => sanitizeCard({ ...c, id: newId(now), added: now, source: 'sync' })).filter(Boolean);
   const upd = p.update.map((c) => sanitizeCard(c)).filter(Boolean);
   const dels = p.remove.flatMap((c) => [{ store: 'cards', del: c.id }, ...KINDS.map((k) => ({ store: 'states', del: `${c.id}:${k}` }))]);
-  await db.batch([...[...recs, ...upd].map((r) => ({ store: 'cards', put: r })), ...dels]);
+  if (!(await write([...[...recs, ...upd].map((r) => ({ store: 'cards', put: r })), ...dels], 'Couldn’t sync'))) return;
   requestPersist();
   toast(`Synced: ${[plural(recs.length, 'new word'), `${plural(upd.length, 'word')} updated or moved`, n.remove ? `${n.remove} deleted` : ''].filter(Boolean).join(', ')}.`, 6000);
   route();
+}
+
+const CUT_NOTE = 'The file has more than 20,000 rows; only the first 20,000 were read.';
+
+/** Text from a file, safe to show in a message: no direction marks or invisible characters, at most max characters. */
+function shortText(s, max = 40) {
+  const t = cleanWord(String(s ?? ''));
+  return t.length > max ? wellFormed(t.slice(0, max - 1)) + '…' : t;
+}
+
+/** Up to 8 words for a message: a, b, c, and 5 more. */
+function nameList(words) {
+  return words.slice(0, 8).map((w) => shortText(w)).join(', ') + (words.length > 8 ? `, and ${words.length - 8} more` : '');
+}
+
+/** One transaction of writes; on failure says so (nothing was changed: the transaction is all or nothing). */
+async function write(ops, what) {
+  try {
+    await db.batch(ops);
+    return true;
+  } catch (e) {
+    toast(`${what}: ${(e && e.message) || e}. Nothing was changed.`, 8000);
+    return false;
+  }
 }
 
 /** The lists that words already here joined on import, for a message: “A”, “B” and 2 more. */
@@ -1383,7 +1426,7 @@ async function main() {
   watchVoices();
   keepShellInPlace();
   window.addEventListener('hashchange', route);
-  view().addEventListener('scroll', () => { const m = app.listOnScreen; if (m && m.ul.isConnected) m.y = view().scrollTop; }, { passive: true });
+  view().addEventListener('scroll', () => { const m = app.listOnScreen; if (m && app.listUl.isConnected) m.y = view().scrollTop; }, { passive: true });
   document.addEventListener('keydown', onKey);
   registerSW();
   await route();

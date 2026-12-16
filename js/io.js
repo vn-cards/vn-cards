@@ -79,6 +79,17 @@ const text = (v, max) => (typeof v === 'string' ? wellFormed(v.normalize('NFC').
 const CONTROLS = /[\u0000-\u001f\u007f-\u009f]/g;
 const BIDI = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
+// zero-width characters: invisible, so a word with one looks like a word without
+const INVISIBLE = /[\u200b-\u200d\u2060\ufeff]/g;
+
+/** One line of plain text, as a word or a file name is shown: no direction marks, control or invisible characters. */
+export function cleanWord(s) {
+  return typeof s === 'string' ? s.normalize('NFC').replace(BIDI, '').replace(INVISIBLE, '').replace(CONTROLS, ' ').replace(/\s+/g, ' ').trim() : '';
+}
+
+/** Text cut to max the way a saved card's fields are, so a file read again compares equal to what was saved. */
+export const fitText = text;
+
 /** Tags: short words, no duplicates, at most 20. */
 export function cleanTags(v) {
   const list = Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[,;]/) : [];
@@ -94,7 +105,7 @@ export function cleanTags(v) {
 /** A card: one word or phrase. vi = the Vietnamese spelling (alternatives split by "/"), en = its meaning. */
 export function sanitizeCard(r) {
   if (!r || typeof r !== 'object' || typeof r.id !== 'string' || !ID.test(r.id)) return null;
-  const vi = text(r.vi, MAX_WORD);
+  const vi = text(cleanWord(r.vi), MAX_WORD);
   if (!vi || !isTime(r.added)) return null;
   return {
     id: r.id, vi, en: text(r.en, MAX_MEANING), note: text(r.note, MAX_TEXT), tags: cleanTags(r.tags),
