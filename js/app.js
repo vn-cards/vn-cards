@@ -21,7 +21,7 @@ import { watchVoices, currentVoice, say, setVoiceChoice, voicesOffered, voiceQua
 import { watchSwipe, SWIPE_MIN } from './swipe.js';
 import {
   studySets, setCards, wordStatus, progress, learnRound, meaningChoices, flashStart, flashCard, flashDone, flashAnswer, flashUndo,
-  flashKeepGoing, ROUND, practiceOrder, practiceItems, practiceNext, report, troubleWords, BACK, SLOW,
+  flashKeepGoing, ROUND, practiceOrder, practiceItems, practiceNext, report, troubleWords, BACK, SLOW, newToday,
 } from './study.js';
 
 // Test mode (?test=1) only on this computer, never on the live site: no service worker (so the files on disk always
@@ -501,6 +501,19 @@ async function renderLearn(tag = '') {
     app.session = learnSession(tag, cards, data.cards, new Map(data.states.map((s) => [s.id, s])), 1);
   }
   drawReview();
+}
+
+/**
+ * The end of a Learn round (v0.10.0): straight on to the next round, with the round's score in a toast, so a long run
+ * isn't stopped every 7 words. The round screen still shows when the set is mastered or nothing is left to ask. Undo
+ * reaches back only within a round.
+ */
+function roundEnd() {
+  const r = app.session;
+  const p = progress(r.cards, r.stateById, kindsOn());
+  if (p.mastered === p.words || !r.answered || !learnRound(r.cards, r.stateById, app.settings).items.length) { drawRoundDone(); return; }
+  toast(`Round ${r.round}: ${r.right} of ${r.seen.size} right the first time.`, 2500);
+  nextRound();
 }
 
 function nextRound() {
@@ -1016,7 +1029,7 @@ function show(item) {
   ui.left.textContent = `${r.items.length} left`;
   if (r.mode === 'learn') {
     const p = progress(r.cards, r.stateById, kindsOn());
-    ui.progress.textContent = `Round ${r.round} · ${p.mastered} of ${p.words} mastered`;
+    ui.progress.textContent = `Round ${r.round} · ${p.mastered} of ${p.words} mastered · ${newToday(r.stateById)} new today`;
   } else if (r.mode === 'practice') ui.progress.textContent = `Round ${r.round} · ${r.done} of ${plural(r.total, 'word')} practised`;
   ui.feedback.replaceChildren();
   ui.choices.replaceChildren();
@@ -1354,7 +1367,7 @@ function onKey(e) {
 
 function drawDone() {
   const r = app.session; // kept until you leave practice, so the last answer can still be undone from here
-  if (r && r.mode === 'learn') { drawRoundDone(); return; }
+  if (r && r.mode === 'learn') { roundEnd(); return; }
   if (r && r.mode === 'practice') { drawPracticeDone(); return; }
   setView(
     h('div', { class: 'top' }, h('h1', { text: 'Done for now' })),

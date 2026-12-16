@@ -91,6 +91,19 @@ export function learnRound(cards, stateById, settings, size = ROUND) {
   return { items: [...itemsOf('spell'), ...itemsOf('mean')], words: words.length, left: open.length };
 }
 
+/**
+ * Words started today (v0.10.0): each word counts on the day of its first answer, either kind, as Today's limit counts
+ * new words (the 3 am day start). stateById: every state, keyed by id; a word started yesterday doesn't count today.
+ */
+export function newToday(stateById, now = Date.now()) {
+  const first = new Map();
+  for (const st of stateById.values()) if (!first.has(st.card) || st.introduced < first.get(st.card)) first.set(st.card, st.introduced);
+  const from = dayStart(now);
+  let n = 0;
+  for (const at of first.values()) if (at >= from && at <= now) n++;
+  return n;
+}
+
 // ---------- Practice again ----------
 // Rounds over a set's words already started (mastered or not), asked like Learn, weakest first. Answers go in the log
 // (as 'practice') but never change the schedule: Today still brings each word back when it's due.

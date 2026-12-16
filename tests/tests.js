@@ -16,7 +16,7 @@ import { swipeVerdict, watchSwipe, SWIPE_MIN, TAP_MAX } from '../js/swipe.js';
 import {
   REVIEW, ROUND, wordStatus, progress, studySets, setCards, shuffled, learnRound, meaningText, meaningChoices,
   flashStart, flashCard, flashDone, flashAnswer, flashUndo, flashKeepGoing, practiceOrder, practiceItems, practiceNext,
-  report, troubleWords, replay, AHEAD, BACK, SLOW,
+  report, troubleWords, replay, AHEAD, BACK, SLOW, newToday,
 } from '../js/study.js';
 
 const out = document.getElementById('out');
@@ -627,6 +627,20 @@ async function run() {
     ok(r.unknown === 1, 'the word whose past is unknown is counted as left out');
     const both = sanitizeSettings({});
     ok(report({ cards, states: all, log, settings: both, now: T0 }).days[BACK - 1].mastered === 0, 'with Writing on too, a word needs both ways mastered');
+  });
+
+  await test('learn 0.10.0: words started today count by their first answer, from the 3 am day start', () => {
+    const d0 = dayStart(T0), H = 3600000;
+    const st = (card, kind, introduced) => [`${card}:${kind}`, { id: `${card}:${kind}`, card, kind, introduced }];
+    const m = new Map([
+      st('a', 'spell', d0 + H), st('a', 'mean', d0 - H), // started yesterday: its second kind today doesn't make it new
+      st('b', 'spell', d0 + 2 * H), st('b', 'mean', d0 + 3 * H), // one word, both kinds today
+      st('c', 'mean', d0), // right at the day start
+      st('d', 'mean', d0 - 1), // a moment before: yesterday
+      st('e', 'mean', d0 + 99 * H), // from the future (a clock change): not counted
+    ]);
+    ok(newToday(m, d0 + 5 * H) === 2, 'b and c: ' + newToday(m, d0 + 5 * H));
+    ok(newToday(new Map(), T0) === 0, 'none');
   });
 
   await test('sentences 0.10.0: a card carries an example sentence; files, sync and the answer log keep it', () => {
