@@ -66,8 +66,9 @@ function applyTheme() {
 }
 async function saveSettings() { await db.setKv('settings', app.settings); }
 
-async function loadAll() {
-  const [cards, states, log] = await Promise.all([db.all('cards'), db.all('states'), db.all('log')]);
+/** Cards, states and (unless withLog is false: pages that don't use it skip reading the whole answer history) the log. */
+async function loadAll(withLog = true) {
+  const [cards, states, log] = await Promise.all([db.all('cards'), db.all('states'), withLog ? db.all('log') : []]);
   return { cards, states, log };
 }
 
@@ -89,7 +90,8 @@ const TAB_OF = { set: 'sets', flash: 'sets', learn: 'sets', practice: 'sets', re
 const SESSION_ROUTES = ['review', 'learn', 'practice']; // the pages that keep app.session
 
 // ---------- answer times: from a question to the first response (a tap, a check, a flip) ----------
-const startClock = () => ({ at: performance.now(), away: app.away, ms: undefined });
+// a page drawn while hidden (an update's reload while the app was put away) never counts: NaN equals nothing
+const startClock = () => ({ at: performance.now(), away: document.visibilityState === 'hidden' ? NaN : app.away, ms: undefined });
 /** Milliseconds since the clock started, or null if the app was put away meanwhile or it was longer than a break. */
 function clockNow(c) {
   if (!c || c.away !== app.away) return null;
@@ -215,7 +217,7 @@ function noCardsYet() {
 
 async function renderSets() {
   const now = Date.now();
-  const data = await loadAll();
+  const data = await loadAll(false);
   const top = h('div', { class: 'top' }, h('h1', { text: 'Sets' }), h('span', { text: `${APP} ${VERSION}` }));
   if (!data.cards.length) { setView(top, noCardsYet()); return; }
   const s = buildSession({ ...data, settings: app.settings, now });
@@ -251,7 +253,7 @@ function noSuchSet(tag) {
 
 /** One set: its progress, Flashcards and Learn, and its words. tag '' = all words. */
 async function renderSet(tag = '') {
-  const data = await loadAll();
+  const data = await loadAll(false);
   const cards = setCards(data.cards, tag);
   const stateById = new Map(data.states.map((s) => [s.id, s]));
   if (!cards.length) { noSuchSet(tag); return; }
@@ -269,7 +271,9 @@ async function renderSet(tag = '') {
   const shuffle = h('input', { type: 'checkbox', id: 'f-shuffle', checked: app.settings.flashShuffle });
   shuffle.addEventListener('change', async () => { app.settings.flashShuffle = shuffle.checked; app.settings = sanitizeSettings(app.settings); await saveSettings(); });
   const fl = app.flash;
-  const resume = fl && fl.tag === tag && fl.f.i > 0 && !flashDone(fl.f);
+  const inSet = new Set(cards.map((c) => c.id));
+  // a paused pass carries on only if every card in it is still in the set (a deleted word would be sorted and logged)
+  const resume = fl && fl.tag === tag && fl.f.i > 0 && !flashDone(fl.f) && fl.f.order.every((c) => inSet.has(c.id));
 
   const words = growingList('set/' + tag, 'cards', (c) => {
     const st = wordStatus(c, stateById, kinds);
@@ -457,6 +461,7 @@ function flashKey(e) {
     return;
   }
   if (e.ctrlKey || e.metaKey || (at && at.closest('input, textarea, select, button, a')) || flashDone(fl.f)) return;
+  if (e.repeat) return; // a held arrow sorts one card, not the whole pile
   if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); flipFlash(); }
   else if (e.key === 'ArrowRight') { e.preventDefault(); flashSort(true); }
   else if (e.key === 'ArrowLeft') { e.preventDefault(); flashSort(false); }
@@ -485,7 +490,7 @@ function startLearn() {
 async function renderLearn(tag = '') {
   const r = app.session;
   if (!r || r.mode !== 'learn' || r.tag !== tag) {
-    const data = await loadAll();
+    const data = await loadAll(false);
     const cards = setCards(data.cards, tag);
     if (!cards.length) { app.session = null; noSuchSet(tag); return; } // not "Set mastered"
     app.session = learnSession(tag, cards, data.cards, new Map(data.states.map((s) => [s.id, s])), 1);
@@ -550,7 +555,7 @@ function startPractice(src) {
 async function renderPractice(tag = '') {
   const r = app.session;
   if (!r || r.mode !== 'practice' || r.tag !== tag) {
-    const data = await loadAll();
+    const data = await loadAll(false);
     const cards = setCards(data.cards, tag);
     if (!cards.length) { app.session = null; noSuchSet(tag); return; }
     const stateById = new Map(data.states.map((s) => [s.id, s]));
@@ -991,7 +996,7 @@ const answerLine = (card) => h('div', { class: 'answer' },
 
 function ratingBtn(rating, label, ms, cls) {
   return h('button', { type: 'button', class: cls || null, onclick: () => answer(rating, rating === AGAIN ? app.session.mistakes : []) },
-    h('span', { text: label }), h('small', { text: spanWords(ms) }));
+    h('span', { text: label }), ms === undefined ? null : h('small', { text: spanWords(ms) }));
 }
 
 const previewNow = (item) => { const now = Date.now(); return preview(item.state || freshState(item.card.id, item.kind, now), now); };
@@ -1062,7 +1067,7 @@ function reveal() {
   const r = app.session, card = r.current.card, ui = r.ui;
   stopClock(r.clock); // the time to recall: until the meaning is shown
   r.phase = 'shown';
-  const p = previewNow(r.current);
+  const p = r.mode === 'practice' ? {} : previewNow(r.current); // Practice again schedules nothing: no times on the buttons
   ui.feedback.replaceChildren(...present(h('p', { class: 'en', text: card.en || '(no meaning on this card)' }), card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null));
   ui.buttons.replaceChildren(ratingBtn(AGAIN, 'Again', p[AGAIN]), ratingBtn(HARD, 'Hard', p[HARD]), ratingBtn(GOOD, 'Good', p[GOOD], 'primary'), ratingBtn(EASY, 'Easy', p[EASY]));
   ui.tip.textContent = meaningTip('shown');
@@ -1146,6 +1151,7 @@ function onKey(e) {
     return;
   }
   if (e.ctrlKey || e.metaKey || inBox || (at && at.closest('button, a'))) return;
+  if (!r.current || e.repeat) return; // the done screen has no question; a held key answers once
   if (r.phase === 'pick' && /^[1-9]$/.test(e.key)) {
     const o = r.choice.options[Number(e.key) - 1];
     if (o) { e.preventDefault(); pick(o); }
@@ -1509,7 +1515,8 @@ async function cloudUseSaved() {
     delete s.trying;
     await db.setKv('cloudState', s);
     await db.batch([{ store: 'kv', del: 'cloudBase' }]); // the list is compared afresh: changes to words here wait for a tap
-    toast(`Brought over: ${plural(read.stores.cards.length, 'word')}, ${plural(read.stores.log.length, 'answer')}.`, 5000);
+    toast(`Brought over: ${plural(read.stores.cards.length, 'word')}, ${plural(read.stores.log.length, 'answer')}.`
+      + (read.skipped ? ` ${plural(read.skipped, 'record')} in the file couldn’t be read or were over the limit, and were left out.` : ''), read.skipped ? 10000 : 5000);
     done = true;
   });
   return done;
@@ -1593,7 +1600,8 @@ async function cloudConnect(btn, repoInput, keyInput) {
   keyInput.value = '';
   toast(`Connected to ${repo}.`, 3000);
   // nothing practised here yet (a new or emptied device): offer the saved progress before the list comes in
-  if (there && !(await db.all('log')).length) await cloudUseSaved();
+  // (no states = nothing scheduled here: Flashcards sorts alone don't count, as they never touch the schedule)
+  if (there && !(await db.all('states')).length) await cloudUseSaved();
   await cloudSync(false);
   route();
 }

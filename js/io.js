@@ -149,7 +149,7 @@ export function sanitizeLog(r) {
   const e = { id: r.id, key: r.key, at: r.at, rating: r.rating, mistakes, answer: text(r.answer, 200) };
   if (VIA.includes(r.via)) e.via = r.via;
   if (HOW.includes(r.how)) e.how = r.how;
-  if (r.front === 'vi' || r.front === 'en') e.front = r.front;
+  if (e.via === 'flash' && (r.front === 'vi' || r.front === 'en')) e.front = r.front;
   if (isInt(r.ms, 0, MAX_THINK)) e.ms = r.ms;
   return e;
 }
@@ -177,7 +177,9 @@ export function readBackup(text) {
   let count = 0, skipped = 0;
   for (const [name, check] of Object.entries(SANITIZE)) {
     const list = Array.isArray(o.stores[name]) ? o.stores[name] : [];
-    const clean = list.slice(0, MAX_RECORDS).map(check).filter(Boolean);
+    // past the cap, the answer log keeps its newest records (a backup lists them oldest first, by their time-based ids)
+    const kept = name === 'log' ? list.slice(-MAX_RECORDS) : list.slice(0, MAX_RECORDS);
+    const clean = kept.map(check).filter(Boolean);
     stores[name] = clean;
     count += clean.length;
     skipped += list.length - clean.length;

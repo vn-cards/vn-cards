@@ -513,8 +513,9 @@ async function run() {
     ]);
     ok(byId.get('w2:mean').stability < byId.get('w0:mean').stability, 'the made-up weak word really is weaker');
     const order = practiceOrder(cards, byId, both).map((c) => c.id);
-    ok(order.join() === 'w2,w4,w0' || order.join() === 'w2,w0,w4', 'started words only, the weakest first: ' + order.join());
-    ok(order[0] === 'w2' && !order.includes('w1') && !order.includes('w5'), 'never-practised words stay out');
+    ok(order.join() === 'w4,w2,w0', 'started words only, weakest first; w4’s Writing, never started, counts as no memory: ' + order.join());
+    ok(!order.includes('w1') && !order.includes('w5'), 'never-practised words stay out');
+    ok(practiceOrder(cards, byId, sanitizeSettings({ spell: false })).map((c) => c.id).join() === 'w2,w0,w4', 'Meaning only: the missed word first, equal ones in deck order');
     const meanOnly = sanitizeSettings({ spell: false });
     ok(practiceOrder(cards, new Map(), meanOnly).length === 0, 'nothing started: nothing to practise');
     const items = practiceItems([cards[2], cards[4]], byId, both);
@@ -530,7 +531,8 @@ async function run() {
   await test('records 0.8.0: answers keep where, how and how long; Practice and Flashcards never count as scheduled work', () => {
     const base = { id: 'l1', key: 'a1:mean', at: 5, rating: 3, mistakes: [], answer: '' };
     const l = sanitizeLog({ ...base, via: 'practice', how: 'pick', front: 'en', ms: 2300 });
-    ok(l.via === 'practice' && l.how === 'pick' && l.front === 'en' && l.ms === 2300, JSON.stringify(l));
+    ok(l.via === 'practice' && l.how === 'pick' && l.ms === 2300 && !('front' in l), 'front only on a Flashcards sort: ' + JSON.stringify(l));
+    ok(sanitizeLog({ ...base, via: 'flash', how: 'sort', front: 'en' }).front === 'en', 'a Flashcards sort keeps its front side');
     const bad = sanitizeLog({ ...base, via: 'tv', how: 'guess', front: 'fr', ms: -1 });
     ok(bad && !('via' in bad) && !('how' in bad) && !('front' in bad) && !('ms' in bad), 'unknown values are dropped, the answer kept: ' + JSON.stringify(bad));
     ok(!('ms' in sanitizeLog({ ...base, ms: MAX_THINK + 1 })) && !('ms' in sanitizeLog({ ...base, ms: 1.5 })) && sanitizeLog({ ...base, ms: 0 }).ms === 0, 'times: whole milliseconds up to a break');
@@ -542,6 +544,11 @@ async function run() {
     const log = ['today', 'learn', 'practice', 'flash', undefined].map((via, i) => ({ id: 'x' + i, at: T0 - MIN, mistakes: [], ...(via ? { via } : {}) }));
     const s = buildSession({ cards, states: [], log, settings: sanitizeSettings({}), now: T0 });
     ok(s.doneToday === 3, '"answered today" leaves out Practice again and Flashcards: ' + s.doneToday);
+    // review 0.8.0: past the record cap a backup keeps the NEWEST answers (it lists them oldest first), not the oldest
+    const many = Array.from({ length: 200003 }, (_, i) => ({ id: 'n' + String(i).padStart(7, '0'), key: 'a1:mean', at: 1000 + i, rating: 3, mistakes: [], answer: '' }));
+    const big = readBackup(JSON.stringify({ kind: BACKUP_KIND, format: BACKUP_FORMAT, stores: { log: many } }));
+    ok(big.stores.log.length === 200000 && big.skipped === 3 && big.stores.log[0].at === 1003 && big.stores.log.at(-1).at === 1000 + 200002,
+      'the 3 oldest answers are left out and counted: ' + JSON.stringify({ n: big.stores.log.length, skipped: big.skipped, first: big.stores.log[0].at }));
   });
 
   await test('review 0.5.0: hostile tags, memory states and punctuation-only words are made safe', () => {

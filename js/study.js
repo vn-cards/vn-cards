@@ -95,11 +95,12 @@ export function learnRound(cards, stateById, settings, size = ROUND) {
 
 /**
  * The started words of a set, weakest first: the lowest memory strength (FSRS stability, in days) over the kinds
- * switched on, so the words likeliest to slip come up first; equal ones in deck order.
+ * switched on, so the words likeliest to slip come up first; equal ones in deck order. A kind not started yet counts
+ * as no memory at all (0), so a word whose Meaning was just switched on comes before one known both ways.
  */
 export function practiceOrder(cards, stateById, settings) {
   const kinds = kindsOn(settings);
-  const weakest = (c) => Math.min(...kinds.map((k) => { const s = stateById.get(`${c.id}:${k}`); return s ? s.stability : Infinity; }));
+  const weakest = (c) => Math.min(...kinds.map((k) => { const s = stateById.get(`${c.id}:${k}`); return s ? s.stability : 0; }));
   return cards.filter((c) => wordStatus(c, stateById, kinds) !== 'new').map((c) => ({ c, w: weakest(c) }))
     .sort((a, b) => a.w - b.w || byOrder(a.c, b.c)).map((x) => x.c);
 }
