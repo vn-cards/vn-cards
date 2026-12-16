@@ -18,11 +18,11 @@ const STATE_ID = /^([A-Za-z0-9_-]{1,64}):(spell|mean)$/;
 // newFrom: the list (a tag) new words come from; '' = all lists. flashFront: the side Flashcards show first.
 export const SETTING_DEFAULTS = {
   newPerDay: 10, spell: true, mean: true, pickFirst: true, sayPrompt: true, sayAnswer: true, theme: 'system', newFrom: '',
-  flashFront: 'vi', flashShuffle: false,
+  flashFront: 'vi', flashShuffle: false, voice: '',
 };
 const SETTING_RANGE = { newPerDay: [0, 100] };
 const SETTING_CHOICES = { theme: ['system', 'light', 'dark'], flashFront: ['vi', 'en'] };
-const SETTING_TEXT = { newFrom: 40 }; // free text settings and their longest length (a tag is at most 40)
+const SETTING_TEXT = { newFrom: 40, voice: 300 }; // free text settings and their longest length (a tag is at most 40; voice = a voiceURI)
 
 /** Keep only known settings, each with the default's type, numbers inside their range, strings from their list or within their length. */
 export function sanitizeSettings(raw, defaults = SETTING_DEFAULTS) {

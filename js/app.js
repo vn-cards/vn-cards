@@ -16,7 +16,7 @@ import { AGAIN, HARD, GOOD, EASY, rate, preview, spanWords, buildSession, requeu
 import { cardsFromCsv, planImport, planSync, toCsv } from './csv.js';
 import { MASTER, PROGRESS, repoName, keyOf, readMaster, readProgress, writeProgress, progressSummary, needsReview, digest, markOf } from './cloud.js';
 import { SAMPLE, SAMPLE_TAG } from './sample.js';
-import { watchVoices, currentVoice, say } from './speak.js';
+import { watchVoices, currentVoice, say, setVoiceChoice, voicesOffered, voiceQuality } from './speak.js';
 import { watchSwipe, SWIPE_MIN } from './swipe.js';
 import {
   studySets, setCards, wordStatus, progress, learnRound, meaningChoices, flashStart, flashCard, flashDone, flashAnswer, flashUndo,
@@ -51,7 +51,7 @@ const app = {
   cloudFetch: null, // tests only: a stand-in for fetch
 };
 
-async function loadSettings() { app.settings = sanitizeSettings(await db.getKv('settings', null)); applyTheme(); }
+async function loadSettings() { app.settings = sanitizeSettings(await db.getKv('settings', null)); applyTheme(); setVoiceChoice(app.settings.voice); }
 
 // Light or dark: 'system' follows the phone (app.css, prefers-color-scheme); 'light' and 'dark' hold one, by
 // data-theme on <html>. The two theme-color metas (the bar above the page) follow: index.html gives each its scheme.
@@ -1743,8 +1743,47 @@ async function backUp(btn) {
 }
 
 function voiceWords(v) {
-  return v ? `Voice: ${v.name} (on this device). Hear nothing on an iPhone? Turn Silent Mode off: it mutes the voice.`
+  return v ? `Voice: ${voiceLabel(v)} (on this device). Hear nothing on an iPhone? Turn Silent Mode off: it mutes the voice.`
     : `No Vietnamese voice on this device, so words aren’t said aloud. On an iPhone: Settings → Accessibility → Spoken Content → Voices → Vietnamese, then reopen ${APP}. (Online voices are never used: they would send each word to another company.)`;
+}
+
+// A voice's name for the picker: iPhones can give a voice and its Enhanced download the same name, so the quality is added.
+const QUALITY = ['', 'Enhanced', 'Premium'];
+function voiceLabel(v) {
+  const q = QUALITY[voiceQuality(v)];
+  const name = v.name || v.voiceURI || 'Unnamed voice';
+  return [q && !name.toLowerCase().includes(q.toLowerCase()) ? `${name} (${q})` : name, v.lang].filter(Boolean).join(' · ');
+}
+
+// The Sound card's voice picker: every on-device Vietnamese voice this device offers, filled again when the list changes.
+function voicePicker(voiceLine) {
+  const pick = h('select', { id: 's-voice' });
+  const count = h('p', { class: 'hint' });
+  const fill = (v) => {
+    const { onDevice, online } = voicesOffered();
+    const want = app.settings.voice;
+    const missing = want && !onDevice.some((x) => x.voiceURI === want);
+    pick.replaceChildren(...present(
+      h('option', { value: '', selected: !want }, 'Automatic (the best on offer)'),
+      ...onDevice.map((x) => h('option', { value: x.voiceURI, selected: x.voiceURI === want }, voiceLabel(x))),
+      missing ? h('option', { value: want, selected: true }, 'The voice picked earlier isn’t here: using the best on offer') : null));
+    pick.disabled = !onDevice.length;
+    voiceLine.textContent = voiceWords(v);
+    count.textContent = `This device offers ${APP} ${onDevice.length} Vietnamese voice${onDevice.length === 1 ? '' : 's'}.`
+      + ' On an iPhone, voices you download (Siri, Enhanced) show here only if iOS lets web apps use them.'
+      + (online.length ? ` ${online.length} online voice${online.length === 1 ? ' is' : 's are'} left out: ${online.length === 1 ? 'it' : 'they'} would send each word to another company.` : '');
+  };
+  pick.addEventListener('change', async () => {
+    app.settings.voice = pick.value;
+    app.settings = sanitizeSettings(app.settings);
+    setVoiceChoice(app.settings.voice);
+    say('Xin chào'); // inside the change, so an iPhone lets it speak
+    await saveSettings();
+    toast('Saved.', 1500);
+  });
+  watchVoices(fill, 'settings'); // keyed: drawing Settings again replaces this listener
+  fill(currentVoice());
+  return [h('label', { class: 'check between', for: 's-voice' }, 'Voice', pick), count];
 }
 
 async function renderSettings() {
@@ -1769,7 +1808,7 @@ async function renderSettings() {
   theme.addEventListener('change', async () => { app.settings.theme = theme.value; app.settings = sanitizeSettings(app.settings); applyTheme(); await saveSettings(); toast('Saved.', 1500); });
 
   const voiceLine = h('p', { class: 'hint', text: voiceWords(currentVoice()) });
-  watchVoices((v) => { voiceLine.textContent = voiceWords(v); });
+  const [voiceRow, voiceCount] = voicePicker(voiceLine);
 
   const restore = h('input', { type: 'file', accept: '.json,application/json', 'aria-label': 'Restore from a backup file' });
   restore.addEventListener('change', async () => {
@@ -1799,7 +1838,9 @@ async function renderSettings() {
       h('h2', { text: 'Sound' }),
       toggle('sayPrompt', 'Say each word when it comes up (dictation)'),
       toggle('sayAnswer', 'Say the answer after you check'),
+      voiceRow,
       voiceLine,
+      voiceCount,
       h('button', { type: 'button', onclick: () => { if (!say('Xin chào')) toast('No Vietnamese voice on this device yet.'); } }, '🔊 Test the voice')),
     h('div', { class: 'card' },
       h('h2', { text: 'Display' }),

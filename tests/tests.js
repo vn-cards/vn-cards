@@ -11,7 +11,7 @@ import { AGAIN, HARD, GOOD, EASY, freshState, rate, preview, spanWords, dayStart
 import { parseCsv, cardsFromCsv, planImport, planSync, toCsv } from '../js/csv.js';
 import { API, MASTER, PROGRESS, MAX_MASTER, repoName, keyOf, toBase64, fromBase64, readMaster, readProgress, writeProgress, progressSummary, needsReview, trouble, digest, markOf } from '../js/cloud.js';
 import { SAMPLE } from '../js/sample.js';
-import { pickVoice } from '../js/speak.js';
+import { pickVoice, viVoices, voiceQuality } from '../js/speak.js';
 import { swipeVerdict, watchSwipe, SWIPE_MIN, TAP_MAX } from '../js/swipe.js';
 import {
   REVIEW, ROUND, wordStatus, progress, studySets, setCards, shuffled, learnRound, meaningText, meaningChoices,
@@ -326,6 +326,26 @@ async function run() {
     ok(pickVoice([online, { name: 'E', lang: 'en-US', localService: true }]) === null, 'no on-device Vietnamese voice → none');
     ok(pickVoice([online, local]) === local, 'the on-device one');
     ok(pickVoice([{ name: 'X', lang: 'vi', localService: true }]).name === 'X' && pickVoice(null) === null, 'plain "vi" works; nothing given → none');
+  });
+
+  await test('voice 0.8.1: a picked voice, else the best quality on this device; online voices never', () => {
+    const v = (name, voiceURI, lang = 'vi-VN', localService = true) => ({ name, voiceURI, lang, localService });
+    const linh = v('Linh', 'com.apple.voice.compact.vi-VN.Linh');
+    const linhPlus = v('Linh', 'com.apple.voice.enhanced.vi-VN.Linh');
+    const siri = v('Voice 3', 'com.apple.siri.vi-VN.3');
+    const web = v('Google tiếng Việt', 'Google tiếng Việt', 'vi-VN', false);
+    const en = v('Samantha', 'com.apple.voice.compact.en-US.Samantha', 'en-US');
+    const all = [web, linh, siri, linhPlus, en];
+    const { onDevice, online } = viVoices(all);
+    ok(onDevice.map((x) => x.voiceURI).join() === [linh, siri, linhPlus].map((x) => x.voiceURI).join() && online.length === 1 && online[0] === web, 'on-device Vietnamese in the browser’s order; online counted apart; English left out');
+    ok(voiceQuality(linh) === 0 && voiceQuality(linhPlus) === 1 && voiceQuality(v('Linh (Premium)', 'x')) === 2, 'Enhanced and Premium from the id or the name');
+    ok(pickVoice(all) === linhPlus, 'automatic: the Enhanced voice over the plain ones');
+    ok(pickVoice(all, siri.voiceURI) === siri && pickVoice(all, linh.voiceURI) === linh, 'a picked voice is used when it is here');
+    ok(pickVoice(all, web.voiceURI) === linhPlus, 'an online voice is never used, even if picked');
+    ok(pickVoice(all, 'gone') === linhPlus && pickVoice([web, en], siri.voiceURI) === null, 'a picked voice that isn’t here → automatic; no on-device voice → none');
+    ok(pickVoice([v('A', 'a', 'vi'), v('B', 'b', 'vi-VN')]).name === 'B' && pickVoice([v('A', 'a.enhanced', 'vi'), v('B', 'b', 'vi-VN')]).name === 'A', 'same quality → vi-VN first; quality beats vi-VN');
+    ok(sanitizeSettings({}).voice === '' && sanitizeSettings({ voice: siri.voiceURI }).voice === siri.voiceURI, 'the voice setting is kept');
+    ok(sanitizeSettings({ voice: 'x'.repeat(301) }).voice === '' && sanitizeSettings({ voice: 3 }).voice === '', 'too long or not text → automatic');
   });
 
   await test('backup: every store round-trips through throwaway databases; device-only keys and junk stay out', async () => {
