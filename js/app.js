@@ -1,6 +1,7 @@
 // app.js: screens and wiring. Routes: #sets (home: your sets), #set/<tag> (one set; no tag = all words),
 // #flash/<tag> (Flashcards), #learn/<tag> (Learn rounds), #practice/<tag> (Practice again: rounds that never change the
-// schedule), #today (the schedule: counts, start), #review (practice),
+// schedule), #progress (coming up, each day, words, trouble words), #drill (Practice these: Practice again on the trouble
+// words), #today (the schedule: counts, start), #review (practice),
 // #cards (search, list; import, export and Sync lists under Files), #card/<id> (add or edit one), #settings.
 // All text is set with textContent (never innerHTML).
 
@@ -20,7 +21,7 @@ import { watchVoices, currentVoice, say, setVoiceChoice, voicesOffered, voiceQua
 import { watchSwipe, SWIPE_MIN } from './swipe.js';
 import {
   studySets, setCards, wordStatus, progress, learnRound, meaningChoices, flashStart, flashCard, flashDone, flashAnswer, flashUndo,
-  flashKeepGoing, ROUND, practiceOrder, practiceItems, practiceNext,
+  flashKeepGoing, ROUND, practiceOrder, practiceItems, practiceNext, report, troubleWords, BACK, SLOW,
 } from './study.js';
 
 // Test mode (?test=1) only on this computer, never on the live site: no service worker (so the files on disk always
@@ -32,9 +33,10 @@ const app = {
   busy: false, // true while something must not be interrupted by an update's reload
   lastRoute: null,
   pending: null, // today's session, worked out when Today is drawn, so Start can say the first word inside the tap
-  session: null, // the practice under way: mode 'review' (Today), 'learn' (a set) or 'practice' (Practice again on a set)
+  session: null, // the practice under way: mode 'review' (Today), 'learn' (a set) or 'practice' (Practice again on a set or the trouble words)
   away: 0, // how many times the app has been put away: a question shown before one of them gets no answer time
   pendingLearn: null, // a set's cards and states, worked out when the set is drawn, so Learn can start inside the tap
+  pendingDrill: null, // the trouble words, worked out when Progress is drawn, so Practice these can start inside the tap
   flash: null, // the Flashcards pass under way: { tag, f (study.js), flipped }; kept while the app is open
   cardQuery: '',
   listMem: new Map(), // per page with a long list (Cards, a set): { shown, y }, kept while the app is open
@@ -83,11 +85,11 @@ const MAX_LISTS = 200; // sets and list choices shown at once (a crafted file co
 
 // ---------- routes ----------
 const routes = {
-  sets: renderSets, set: renderSet, flash: renderFlash, learn: renderLearn, practice: renderPractice,
-  today: renderToday, review: renderReview, cards: renderCards, card: renderCard, settings: renderSettings,
+  sets: renderSets, set: renderSet, flash: renderFlash, learn: renderLearn, practice: renderPractice, progress: renderProgress,
+  drill: renderDrill, today: renderToday, review: renderReview, cards: renderCards, card: renderCard, settings: renderSettings,
 };
-const TAB_OF = { set: 'sets', flash: 'sets', learn: 'sets', practice: 'sets', review: 'today', card: 'cards' };
-const SESSION_ROUTES = ['review', 'learn', 'practice']; // the pages that keep app.session
+const TAB_OF = { set: 'sets', flash: 'sets', learn: 'sets', practice: 'sets', progress: 'sets', drill: 'sets', review: 'today', card: 'cards' };
+const SESSION_ROUTES = ['review', 'learn', 'practice', 'drill']; // the pages that keep app.session
 
 // ---------- answer times: from a question to the first response (a tap, a check, a flip) ----------
 // a page drawn while hidden (an update's reload while the app was put away) never counts: NaN equals nothing
@@ -240,7 +242,10 @@ async function renderSets() {
   const clash = (await cloudState()).clash ? h('div', { class: 'card row between' },
     h('p', { class: 'grow', text: 'The progress saved in your repository is from another device or an earlier install: choose which to keep.' }),
     h('a', { class: 'btn primary', href: '#settings' }, 'Choose')) : null;
-  setView(top, clash, waiting, today, list,
+  const toProgress = h('a', { class: 'card row between progress-link', href: '#progress' },
+    h('div', { class: 'grow' }, h('b', { text: 'Progress' }), h('p', { class: 'muted', text: 'Coming up, each day, trouble words' })),
+    h('span', { class: 'chev', 'aria-hidden': 'true', text: '›' }));
+  setView(top, clash, waiting, today, toProgress, list,
     sets.length > MAX_LISTS ? h('p', { class: 'hint', text: `Showing ${MAX_LISTS} of ${sets.length} sets.` }) : null,
     h('p', { class: 'hint', text: 'A set is a list: a tag on your cards. Add words or import a list on the Cards tab.' }));
 }
@@ -527,13 +532,19 @@ function drawRoundDone() {
 }
 
 // ---------- Practice again: Learn's rounds over words already started, weakest first; never changes the schedule ----------
-/** queue: the words still to go, weakest first; done: words already got right in earlier rounds; total: the words at the start. */
+/**
+ * queue: the words still to go, weakest first; done: words already got right in earlier rounds; total: the words at the
+ * start. src is a set ({ tag, cards, all, stateById }) or the trouble words, which also bring their name, their page
+ * (hash) and the page to go back to (home, homeName, backText).
+ */
 function practiceSession(src, stateById, queue, round, done, total) {
   const words = queue.slice(0, ROUND);
   const withMeaning = src.cards.filter((c) => c.en.trim()).length;
   return {
     ...newSession({ items: practiceItems(words, stateById, app.settings) }), mode: 'practice', tag: src.tag, cards: src.cards,
     all: src.all, stateById, round, pool: withMeaning >= 4 ? src.cards : src.all, queue, words, missed: [], done, total,
+    name: src.name || setName(src.tag), hash: src.hash || setHash('practice', src.tag),
+    home: src.home || setHash('set', src.tag), homeName: src.homeName || setName(src.tag), backText: src.backText || 'Back to set',
   };
 }
 
@@ -544,8 +555,8 @@ function startPractice(src) {
   const queue = practiceOrder(src.cards, stateById, app.settings);
   if (!queue.length) return;
   app.session = practiceSession(src, stateById, queue, 1, 0, queue.length);
-  if (/^#practice(\/|$)/.test(location.hash)) history.replaceState(null, '', setHash('practice', src.tag));
-  else history.pushState(null, '', setHash('practice', src.tag));
+  if (/^#(practice|drill)(\/|$)/.test(location.hash)) history.replaceState(null, '', app.session.hash);
+  else history.pushState(null, '', app.session.hash);
   markTab('practice');
   sayPrompt(app.session.items[0]);
   drawReview();
@@ -554,7 +565,7 @@ function startPractice(src) {
 
 async function renderPractice(tag = '') {
   const r = app.session;
-  if (!r || r.mode !== 'practice' || r.tag !== tag) {
+  if (!r || r.mode !== 'practice' || r.hash !== setHash('practice', tag)) {
     const data = await loadAll(false);
     const cards = setCards(data.cards, tag);
     if (!cards.length) { app.session = null; noSuchSet(tag); return; }
@@ -586,7 +597,7 @@ function nextPracticeRound() {
 function drawPracticeDone() {
   const r = app.session, t = practiceTally(r), done = r.done + t.right;
   setView(
-    h('div', { class: 'top' }, h('h1', { text: t.left ? `Practice round ${r.round} done` : 'All practised' }), h('span', { text: setName(r.tag) })),
+    h('div', { class: 'top' }, h('h1', { text: t.left ? `Practice round ${r.round} done` : 'All practised' }), h('span', { text: r.name })),
     h('div', { class: 'card' },
       h('p', { text: `${done} of ${plural(r.total, 'word')} practised` + (t.missed ? ` · ${t.missed} missed, back first next round.` : '.') }),
       r.answered ? h('p', { class: 'muted', text: `This round: ${plural(r.answered, 'answer')} · ${r.right} of ${r.seen.size} right the first time.` }) : null,
@@ -594,9 +605,118 @@ function drawPracticeDone() {
       h('div', { class: 'row' },
         t.left ? h('button', { type: 'button', class: 'primary', onclick: nextPracticeRound }, 'Next round')
           : h('button', { type: 'button', class: 'primary', onclick: () => startPractice(r) }, 'Practice again'),
-        h('a', { class: 'btn', href: setHash('set', r.tag) }, 'Back to set'),
+        h('a', { class: 'btn', href: r.home }, r.backText),
         r.undo ? h('button', { type: 'button', onclick: () => undo() }, '↶ Undo last answer') : null)),
   );
+}
+
+// ---------- Progress: coming up, each day, words, trouble words (worked out here, from this device's data) ----------
+const shortDay = (t) => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+const dayName = (t, i) => (i === 0 ? 'Today' : i === 1 ? 'Tmrw' : new Date(t).toLocaleDateString(undefined, { weekday: 'short' }));
+const sum = (xs) => xs.reduce((a, b) => a + b, 0);
+
+/**
+ * A column chart: cols = [{ parts: [[class, n], …] (bottom first), top (a label above it, optional) }]; axis = a label
+ * under each column, or [first, last]. Heights go through the CSSOM (no inline style attribute); the tallest column
+ * fills 85% of the chart, leaving room for its label. The chart reads as one picture, described by `label`.
+ */
+function columnChart(cols, label, axis) {
+  const max = Math.max(1, ...cols.map((c) => sum(c.parts.map(([, n]) => n))));
+  const col = (c) => h('div', { class: 'col' },
+    c.top ? h('small', { class: 'v', text: c.top }) : null,
+    [...c.parts].reverse().map(([cls, n]) => {
+      const s = h('span', { class: cls, hidden: n === 0 });
+      s.style.height = `${(n / max) * 85}%`;
+      return s;
+    }));
+  return h('div', { class: 'chart', role: 'img', 'aria-label': label },
+    h('div', { class: 'cols' + (cols.length > THIN_OVER ? ' thin' : '') }, cols.map(col)),
+    h('div', { class: 'axis' + (axis.length === cols.length ? ' each' : '') }, axis.map((t) => h('span', { text: t }))));
+}
+const THIN_OVER = 10; // more columns than this are drawn thin
+const legend = (...keys) => h('p', { class: 'legend' }, keys.map(([cls, text]) => h('span', {}, h('i', { class: 'key ' + cls }), text)));
+
+/** A trouble list: each word opens its card; note(e) says why it's here. */
+const troubleList = (rows, note) => h('ul', { class: 'list cards trouble' }, rows.map((e) => h('li', {},
+  h('a', { class: 'grow cardlink', href: '#card/' + encodeURIComponent(e.card.id) },
+    h('p', { class: 'w', lang: 'vi', text: e.card.vi }), e.card.en ? h('small', { text: e.card.en }) : null),
+  h('small', { class: 'pill', text: note(e) }))));
+
+/** Practice these: Practice again over the trouble words, coming back to Progress. */
+const drillSource = (data, words) => ({
+  tag: '', cards: words, all: data.cards, stateById: new Map(data.states.map((s) => [s.id, s])),
+  name: 'Trouble words', hash: '#drill', home: '#progress', homeName: 'Progress', backText: 'Back to Progress',
+});
+
+async function renderProgress() {
+  const now = Date.now();
+  const data = await loadAll();
+  const back = h('a', { class: 'back', href: '#sets' }, '‹ Sets');
+  if (!data.cards.length) { setView(back, h('h1', { text: 'Progress' }), noCardsYet()); return; }
+  const rep = report({ ...data, settings: app.settings, now });
+  const words = troubleWords(rep);
+  app.pendingDrill = words.length ? drillSource(data, words) : null;
+  app.here = { hash: '#progress', name: 'Progress' }; // a word opened from a trouble list comes back here
+
+  const c = rep.coming, d = rep.days, last = d[d.length - 1];
+  const done = c[0].done, left = c[0].due;
+  const coming = columnChart(
+    c.map((x, i) => ({ parts: i === 0 ? [['c-done', done], ['c-due', left]] : [['c-due', x.due]], top: x.due ? String(x.due) : i === 0 && done ? '✓' : '' })),
+    `Reviews due each day: ${c.map((x, i) => `${dayName(x.day, i)} ${x.due}`).join(', ')}. Done today: ${done}.`,
+    c.map((x, i) => dayName(x.day, i)));
+  const answers = d.map((x) => x.right + x.missed);
+  const each = columnChart(d.map((x) => ({ parts: [['c-right', x.right], ['c-missed', x.missed]] })),
+    `Answers each day for the last ${BACK} days: ${sum(answers)} in all, ${sum(d.map((x) => x.missed))} missed.`,
+    [shortDay(d[0].day), 'Today']);
+  const started = columnChart(d.map((x) => ({ parts: [['c-started', x.started]] })),
+    `Words started each day for the last ${BACK} days: ${sum(d.map((x) => x.started))} in all.`,
+    [shortDay(d[0].day), 'Today']);
+  const pct = rep.week.answers ? `${Math.round((100 * rep.week.right) / rep.week.answers)}%` : '–';
+
+  setView(
+    back,
+    h('div', { class: 'top' }, h('h1', { text: 'Progress' }), h('span', { text: rep.streak ? `${plural(rep.streak, 'day')} in a row` : '' })),
+    h('div', { class: 'card' },
+      h('h2', { text: 'Coming up' }),
+      coming,
+      legend(['c-done', 'done today'], ['c-due', 'due']),
+      h('p', { text: `Today: ${done} done · ${left} left. Tomorrow: ${c[1].due}.` }),
+      h('p', { class: 'hint', text: `Reviews due each day, as scheduled now. ${kindsOn().length > 1 ? 'A word practised both ways counts twice. ' : ''}New words you start in Learn or Today add to the days ahead.` })),
+    h('div', { class: 'card' },
+      h('h2', { text: 'Each day' }),
+      h('div', { class: 'stats' }, stat(last.right + last.missed, 'answers today'), stat(pct, 'right, last 7 days'), stat(rep.streak, rep.streak === 1 ? 'day in a row' : 'days in a row')),
+      each,
+      legend(['c-right', 'right'], ['c-missed', 'missed']),
+      h('p', { class: 'hint', text: `Every answer counts here: Today, Learn, Practice again and Flashcards (Still learning counts as missed). Most in a day: ${Math.max(...answers)}.` })),
+    h('div', { class: 'card' },
+      h('h2', { text: 'Words' }),
+      progressBar(rep.words),
+      h('p', { class: 'muted', text: countsWords(rep.words) }),
+      started,
+      legend(['c-started', 'words started']),
+      h('p', { class: 'hint', text: `${plural(sum(d.slice(-7).map((x) => x.started)), 'word')} started in the last 7 days, ${sum(d.map((x) => x.started))} in the last ${BACK}.` })),
+    h('div', { class: 'card' },
+      h('div', { class: 'top' }, h('h2', { text: 'Trouble words' }), h('span', { text: `last ${BACK} days` })),
+      h('h3', { text: 'Most missed' }),
+      rep.missed.length ? troubleList(rep.missed, (e) => `missed ${e.n}×`) : h('p', { class: 'muted', text: `No misses in the last ${BACK} days.` }),
+      h('h3', { text: 'Slowest to answer' }),
+      rep.slow.length ? troubleList(rep.slow, (e) => `${(e.ms / 1000).toFixed(1)} s`) : h('p', { class: 'muted', text: `No word took ${SLOW / 1000} seconds or more.` }),
+      words.length ? h('button', { type: 'button', class: 'primary drill', onclick: () => startPractice(app.pendingDrill) }, `Practice these · ${plural(words.length, 'word')}`) : null,
+      h('p', { class: 'hint', text: `Slowest: your typical time to the first response (a tap, a check, a flip), when it's ${SLOW / 1000} seconds or more; times are kept from version 0.8.0 on. Practice these is Practice again on these words: it never changes your schedule.` })),
+  );
+}
+
+/** Practice these, after a reload: the trouble words worked out again. */
+async function renderDrill() {
+  const r = app.session;
+  if (!r || r.mode !== 'practice' || r.hash !== '#drill') {
+    const data = await loadAll();
+    const src = drillSource(data, troubleWords(report({ ...data, settings: app.settings, now: Date.now() })));
+    const queue = practiceOrder(src.cards, src.stateById, app.settings);
+    if (!queue.length) { app.session = null; history.replaceState(null, '', '#progress'); await renderProgress(); return; }
+    app.session = practiceSession(src, src.stateById, queue, 1, 0, queue.length);
+  }
+  drawReview();
 }
 
 // ---------- Today ----------
@@ -737,7 +857,7 @@ function drawReview() {
     r.ui.progress,
     r.ui.card,
     h('div', { class: 'foot' }, h('p', { class: 'hint' },
-      learn ? h('a', { href: setHash('set', r.tag), text: 'Back to ' + setName(r.tag) }) : h('a', { href: '#today', text: 'Stop for now' }),
+      learn ? h('a', { href: r.home || setHash('set', r.tag), text: 'Back to ' + (r.homeName || setName(r.tag)) }) : h('a', { href: '#today', text: 'Stop for now' }),
       practice ? ' · your schedule doesn’t change' : ' · answers are saved as you go'), r.ui.undo),
   );
   show(r.items[0]);
@@ -1347,7 +1467,7 @@ async function applySync({ p }, label) {
 // ---------- cloud sync (cloud.js): off until an access key is added in Settings ----------
 const CLOUD_EVERY = 5 * 60 * 1000; // coming back to the app syncs again at most this often
 const CLOUD_AFTER_ANSWER = 5 * 60 * 1000; // progress goes up this long after the last answer (and when the app is put away)
-const PRACTICE = ['review', 'learn', 'practice', 'flash'];
+const PRACTICE = ['review', 'learn', 'practice', 'drill', 'flash'];
 const routeKey = () => (location.hash.slice(1) || 'sets').split('/')[0];
 const when = (t) => (t ? new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'at an unknown time');
 const errorWords = (e) => (e && e.name === 'AbortError' ? 'GitHub didn’t answer in time.' : String((e && e.message) || e).slice(0, 300));

@@ -16,6 +16,7 @@ import { swipeVerdict, watchSwipe, SWIPE_MIN, TAP_MAX } from '../js/swipe.js';
 import {
   REVIEW, ROUND, wordStatus, progress, studySets, setCards, shuffled, learnRound, meaningText, meaningChoices,
   flashStart, flashCard, flashDone, flashAnswer, flashUndo, flashKeepGoing, practiceOrder, practiceItems, practiceNext,
+  report, troubleWords, AHEAD, BACK, SLOW,
 } from '../js/study.js';
 
 const out = document.getElementById('out');
@@ -546,6 +547,53 @@ async function run() {
     const next = practiceNext(queue, ROUND, ['w3', 'w9']).map((c) => c.id);
     ok(next.join() === 'w3,w7,w8,w9', 'a missed word in the round comes back first; one not reached yet keeps its place: ' + next.join());
     ok(practiceNext(queue.slice(0, 3), 3, []).length === 0, 'no misses in the last round: done');
+  });
+
+  await test('progress 0.9.0: reviews coming up, each day, streak, words started, and the trouble words', () => {
+    const cards = deck(6);
+    const meanOnly = sanitizeSettings({ spell: false });
+    const sum = (xs) => xs.reduce((a, b) => a + b, 0);
+    const st = (card, kind, due, introduced) => ({ ...freshState(card, kind, T0), id: `${card}:${kind}`, card, kind, due, introduced });
+    const states = [
+      st('w0', 'mean', T0 - 2 * DAY, T0 - 5 * DAY), // overdue: counts today
+      st('w1', 'mean', T0 + 3 * 3600000, T0), // later today
+      st('w2', 'mean', T0 + DAY, T0 - DAY), st('w2', 'spell', T0 + DAY, T0 - 3 * DAY), // tomorrow; Writing is off
+      st('w3', 'mean', T0 + 10 * DAY, T0 - 2 * DAY), // past the days shown
+      st('w9', 'mean', T0, T0), // a deleted word
+    ];
+    let n = 0;
+    const ans = (key, at, rating, via, ms) => ({ id: 'l' + n++, key, at, rating, mistakes: [], answer: '', via, ...(ms === undefined ? {} : { ms }) });
+    const log = [
+      ans('w0:mean', T0 - 3600000, GOOD, 'today', 1000),
+      ans('w1:mean', T0 - 30 * MIN, AGAIN, 'learn', 5000),
+      ans('w1:mean', T0 - 20 * MIN, GOOD, 'practice', 4000),
+      ans('w5:mean', T0 - 10 * MIN, AGAIN, 'flash'), // Still learning
+      ans('w9:mean', T0 - 5 * MIN, AGAIN, 'learn'), // a deleted word
+      ans('w1:mean', dayStart(T0) - 30 * MIN, AGAIN, 'today', 6000), // 2:30 am: still yesterday's study day
+      ans('w2:mean', T0 - 3 * DAY, GOOD, 'today'),
+      ans('w0:mean', T0 - 40 * DAY, AGAIN, 'today'), // too long ago
+      ans('w4:mean', T0 + 2 * 3600000, AGAIN, 'today'), // a wrong clock: after now
+    ];
+    const r = report({ cards, states, log, settings: meanOnly, now: T0 });
+    ok(r.coming.length === AHEAD && r.days.length === BACK, 'the days shown');
+    ok(r.coming[0].day === dayStart(T0) && r.days[BACK - 1].day === dayStart(T0) && r.days[0].day === dayStart(T0 - (BACK - 1) * DAY), 'days start at 3 am');
+    ok(r.coming[0].due === 2 && r.coming[1].due === 1 && sum(r.coming.map((c) => c.due)) === 3, 'due today (overdue included) and tomorrow; Writing off, later days and deleted words left out: ' + r.coming.map((c) => c.due).join());
+    ok(r.coming[0].done === 3, 'done today: Today and Learn answers, not Practice or Flashcards: ' + r.coming[0].done);
+    const today = r.days[BACK - 1], yesterday = r.days[BACK - 2];
+    ok(today.right === 2 && today.missed === 3, 'today: every answer, Still learning as a miss: ' + JSON.stringify(today));
+    ok(yesterday.missed === 1 && yesterday.right === 0 && r.days[BACK - 4].right === 1, 'a 2:30 am answer is yesterday’s');
+    ok(sum(r.days.map((d) => d.right + d.missed)) === 7, 'nothing from after now or older than the days shown');
+    ok(r.streak === 2, 'today and yesterday in a row (the day before had none): ' + r.streak);
+    ok(r.week.answers === 7 && r.week.right === 3, 'the last 7 days: ' + JSON.stringify(r.week));
+    ok(r.days[BACK - 6].started === 1 && today.started === 1 && r.days[BACK - 4].started === 1 && r.days[BACK - 3].started === 1, 'words started: each card on the first day either way was started');
+    ok(sum(r.days.map((d) => d.started)) === 4, 'the deleted word isn’t counted as started');
+    ok(r.words.learning === 4 && r.words.new === 2 && r.words.mastered === 0, 'words: ' + JSON.stringify(r.words));
+    ok(r.missed.map((e) => `${e.card.id}:${e.n}`).join() === 'w1:2,w5:1' && r.missed[0].last === T0 - 30 * MIN, 'most missed first; deleted and old words left out: ' + r.missed.map((e) => e.card.id + ':' + e.n).join());
+    ok(r.slow.length === 1 && r.slow[0].card.id === 'w1' && r.slow[0].ms === 5000 && r.slow[0].n === 3, 'slow: the median time, at ' + SLOW + ' ms or more');
+    ok(troubleWords(r).map((c) => c.id).join() === 'w1,w5', 'Practice these: missed, then slow, each word once');
+    const noToday = report({ cards, states, log: log.filter((l) => l.at < dayStart(T0) - 10 * MIN), settings: meanOnly, now: T0 });
+    ok(noToday.streak === 1 && noToday.coming[0].done === 0, 'before today’s first answer the streak runs to yesterday: ' + noToday.streak);
+    ok(report({ cards, states: [], log: [], settings: meanOnly, now: T0 }).streak === 0, 'no answers: no streak');
   });
 
   await test('records 0.8.0: answers keep where, how and how long; Practice and Flashcards never count as scheduled work', () => {

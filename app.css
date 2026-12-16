@@ -206,6 +206,31 @@ h2.section { margin: 20px 0 0; }
 .list-end { height: 1px; } /* when it nears the screen, the next 100 rows are drawn */
 .modes .hint { margin: 6px 0 0; }
 
+/* ---------- Progress ---------- */
+.progress-link { color: var(--text); text-decoration: none; }
+.progress-link p { margin: 2px 0 0; }
+.chev { font-size: 1.5rem; color: var(--text-2); line-height: 1; }
+/* column charts: each part's height is set by app.js through the CSSOM */
+.chart { margin: 8px 0 4px; }
+.cols { display: flex; align-items: stretch; gap: 6px; height: 120px; border-bottom: 1px solid var(--edge); }
+.cols.thin { gap: 2px; }
+.col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; }
+.col span { display: block; flex: none; min-height: 2px; }
+.col span[hidden] { display: none; }
+.col > span:first-of-type { border-radius: 3px 3px 0 0; }
+.col .v { text-align: center; font-size: 0.75rem; color: var(--text-2); line-height: 1.4; white-space: nowrap; }
+.axis { display: flex; justify-content: space-between; gap: 6px; margin-top: 4px; font-size: 0.75rem; color: var(--text-2); }
+.axis.each span { flex: 1 1 0; min-width: 0; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 0 8px; font-size: 0.8rem; color: var(--text-2); }
+.legend .key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.c-done, .c-right { background: var(--ok); }
+.c-due, .c-started { background: var(--accent); }
+.c-missed { background: var(--bad); }
+.trouble .w { font-size: 1.05rem; }
+.card h3 { font-size: 0.9rem; font-weight: 600; color: var(--text-2); margin: 14px 0 4px; }
+button.drill { margin-top: 14px; }
+.trouble .pill { white-space: nowrap; }
+
 /* ---------- Flashcards ---------- */
 .flash { min-height: min(46vh, 360px); display: flex; flex-direction: column; justify-content: center; text-align: center; }
 .flash .face .row { justify-content: center; }

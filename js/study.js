@@ -2,10 +2,12 @@
 // Flashcards: flip each card, sort it into Know or Still learning, go round the Still learning pile again. It never
 // touches the schedule. Learn: rounds of a few words that go from picking the answer to typing it. Its answers are
 // scheduled like any other, so a word mastered here comes back in Today when it's due. Practice again: Learn's rounds
-// over words already started, weakest first, without touching the schedule.
+// over words already started, weakest first, without touching the schedule. Progress: what's coming up, each day's
+// answers, words started, and the words most missed or slowest to answer (report).
 // Pure functions: no storage, no page; app.js draws and saves.
 
 import { KINDS } from './io.js';
+import { AGAIN, dayStart, scheduled } from './srs.js';
 
 const VI_ORDER = new Intl.Collator('vi'); // one collator: far faster than localeCompare per pair on a long list
 
@@ -178,4 +180,78 @@ export function flashKeepGoing(f, rand = Math.random) {
   const still = new Set(f.still);
   const rest = f.order.filter((c) => still.has(c.id));
   return { ...f, order: f.shuffle ? shuffled(rest, rand) : rest, i: 0, still: [], last: null };
+}
+
+// ---------- Progress ----------
+const DAY = 86400000;
+export const AHEAD = 7; // days of reviews coming up
+export const BACK = 30; // days of answers looked back over
+export const TOP = 10; // words in each trouble list
+export const SLOW = 3000; // a word is slow at 3 seconds or more to the first response (median of its answers)
+
+/** Study days from `today` (a study day's start) to t's day: a day starts at 3 am; rounding absorbs a clock change's 23 or 25 hours. */
+const dayOffset = (t, today) => Math.round((dayStart(t) - today) / DAY);
+const median = (xs) => { const s = [...xs].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+
+/**
+ * The Progress page's numbers at `now`:
+ * - coming: the next AHEAD days, [{ day (its start), due, done }]. due = items due that day for the kinds switched on
+ *   (an overdue one counts today); done (today only) = scheduled answers already given today.
+ * - days: the last BACK days, oldest first, [{ day, right, missed, started }]. Every answer counts (Today, Learn,
+ *   Practice again, Flashcards); missed = Again or Still learning. started = words first practised that day.
+ * - streak: days in a row with an answer, up to today (or up to yesterday, until today's first answer).
+ * - week: { answers, right } over the last 7 days; words: { words, new, learning, mastered } over every card.
+ * - missed: up to TOP words missed in the last BACK days, most first, [{ card, n, last }].
+ * - slow: up to TOP words with a median time to the first response of SLOW or more, slowest first, [{ card, ms, n }].
+ * Answers dated after `now` (a wrong clock) are left out everywhere; deleted words, from the trouble lists.
+ */
+export function report({ cards, states, log, settings, now }) {
+  const kinds = kindsOn(settings);
+  const cardById = new Map(cards.map((c) => [c.id, c]));
+  const today = dayStart(now);
+  const dayAt = (i) => dayStart(today + i * DAY + 12 * 3600000); // the start of the day i days away, whatever the clock changes
+  const coming = Array.from({ length: AHEAD }, (_, i) => ({ day: dayAt(i), due: 0, done: 0 }));
+  for (const s of states) {
+    if (!kinds.includes(s.kind) || !cardById.has(s.card)) continue;
+    const i = Math.max(0, dayOffset(s.due, today));
+    if (i < AHEAD) coming[i].due++;
+  }
+  const days = Array.from({ length: BACK }, (_, i) => ({ day: dayAt(i - BACK + 1), right: 0, missed: 0, started: 0 }));
+  const dayOf = (t) => { const i = dayOffset(t, today) + BACK - 1; return t <= now && i >= 0 && i < BACK ? days[i] : null; };
+  const answered = new Set(); // day offsets with an answer, for the streak (it can be longer than BACK)
+  const per = new Map(); // card id → { n: misses, last: last miss, ms: answer times }
+  for (const l of log) {
+    if (!(l.at <= now)) continue;
+    answered.add(dayOffset(l.at, today));
+    const d = dayOf(l.at);
+    if (!d) continue;
+    const miss = l.rating === AGAIN;
+    if (miss) d.missed++; else d.right++;
+    if (d === days[BACK - 1] && scheduled(l)) coming[0].done++;
+    const key = String(l.key), id = key.slice(0, key.lastIndexOf(':'));
+    if (!cardById.has(id)) continue;
+    const e = per.get(id) || { n: 0, last: 0, ms: [] };
+    if (miss) { e.n++; e.last = Math.max(e.last, l.at); }
+    if (Number.isFinite(l.ms)) e.ms.push(l.ms);
+    per.set(id, e);
+  }
+  const first = new Map(); // card id → when it was first practised
+  for (const s of states) if (cardById.has(s.card) && Number.isFinite(s.introduced)) first.set(s.card, Math.min(first.get(s.card) ?? Infinity, s.introduced));
+  for (const t of first.values()) { const d = dayOf(t); if (d) d.started++; }
+  let streak = 0;
+  for (let i = answered.has(0) ? 0 : -1; answered.has(i); i--) streak++;
+  const week = days.slice(-7).reduce((w, d) => ({ answers: w.answers + d.right + d.missed, right: w.right + d.right }), { answers: 0, right: 0 });
+  const entries = [...per].map(([id, e]) => ({ card: cardById.get(id), ...e }));
+  const missed = entries.filter((e) => e.n).sort((a, b) => b.n - a.n || b.last - a.last || byOrder(a.card, b.card))
+    .slice(0, TOP).map((e) => ({ card: e.card, n: e.n, last: e.last }));
+  const slow = entries.filter((e) => e.ms.length).map((e) => ({ card: e.card, ms: median(e.ms), n: e.ms.length }))
+    .filter((e) => e.ms >= SLOW).sort((a, b) => b.ms - a.ms || byOrder(a.card, b.card)).slice(0, TOP);
+  const stateById = new Map(states.map((s) => [s.id, s]));
+  return { coming, days, streak, week, words: progress(cards, stateById, kinds), missed, slow };
+}
+
+/** The words to practise from a report: the most missed, then the slow ones not already in. */
+export function troubleWords(rep) {
+  const seen = new Set();
+  return [...rep.missed, ...rep.slow].map((e) => e.card).filter((c) => !seen.has(c.id) && seen.add(c.id));
 }
