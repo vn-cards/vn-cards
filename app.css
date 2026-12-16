@@ -246,3 +246,13 @@ button.drill { margin-top: 14px; }
 .round { margin: 0 0 4px; }
 .round[hidden] { display: none; }
 .choice.meaning, .choices.long .choice.meaning { font-size: 1.1rem; font-weight: 500; justify-content: flex-start; text-align: left; }
+
+/* ---------- Example sentences (v0.10.0) ---------- */
+.example { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.ex-vi { font-size: 1.05rem; line-height: 1.45; }
+.ex-vi b { font-weight: 700; }
+.ex-en { color: var(--text-2); font-size: 0.95rem; }
+.feedback p.ex-en { margin-top: 0; }
+.blank { display: inline-block; min-width: 2.5em; border-bottom: 2px solid var(--text-2); color: transparent; }
+button.sentence:disabled { opacity: 0.5; }
+.prompt .hint-ex { margin: 10px 0 0; }

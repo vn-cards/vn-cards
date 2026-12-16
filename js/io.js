@@ -10,6 +10,7 @@ const MAX_RECORDS = 200000;
 export const MAX_TEXT = 2000;
 export const MAX_WORD = 200; // the Vietnamese side of a card
 export const MAX_MEANING = 500;
+export const MAX_EXAMPLE = 300; // an example sentence, and its English
 const MAX_MS = 8.64e15; // the largest date JavaScript can hold
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 export const KINDS = ['spell', 'mean']; // spell: see the meaning, type the Vietnamese · mean: see the Vietnamese, recall the meaning
@@ -102,15 +103,23 @@ export function cleanTags(v) {
   return out;
 }
 
-/** A card: one word or phrase. vi = the Vietnamese spelling (alternatives split by "/"), en = its meaning. */
+/**
+ * A card: one word or phrase. vi = the Vietnamese spelling (alternatives split by "/"), en = its meaning. From v0.10.0,
+ * ex = an example sentence that uses the word and exEn = its English; each kept only when it has text, so a card
+ * without a sentence looks as it always did.
+ */
 export function sanitizeCard(r) {
   if (!r || typeof r !== 'object' || typeof r.id !== 'string' || !ID.test(r.id)) return null;
   const vi = text(cleanWord(r.vi), MAX_WORD);
   if (!vi || !isTime(r.added)) return null;
-  return {
+  const c = {
     id: r.id, vi, en: text(r.en, MAX_MEANING), note: text(r.note, MAX_TEXT), tags: cleanTags(r.tags),
     added: r.added, order: isNum(r.order, -1e9, 1e9) ? r.order : 0, source: text(r.source, 40),
   };
+  const ex = text(r.ex, MAX_EXAMPLE), exEn = text(r.exEn, MAX_EXAMPLE);
+  if (ex) c.ex = ex;
+  if (exEn) c.exEn = exEn;
+  return c;
 }
 
 /** A card's review state for one kind of practice (FSRS fields; dates as milliseconds). id = '<card id>:<kind>'. */
@@ -140,7 +149,8 @@ export const MAX_THINK = 10 * 60 * 1000; // a longer wait than this (ms) is a br
 /**
  * One answer: which item, when, the rating (1 again · 2 hard · 3 good · 4 easy), the slips named, what was typed; and
  * from v0.8.0, where (via) and how it was asked, the side Flashcards showed first (front), and the milliseconds from
- * the question to the first response (ms; none when the app was put away in between).
+ * the question to the first response (ms; none when the app was put away in between); from v0.10.0, hint: true when
+ * the example sentence was shown before answering.
  */
 export function sanitizeLog(r) {
   if (!r || typeof r !== 'object' || typeof r.id !== 'string' || !ID.test(r.id)) return null;
@@ -151,6 +161,7 @@ export function sanitizeLog(r) {
   if (HOW.includes(r.how)) e.how = r.how;
   if (e.via === 'flash' && (r.front === 'vi' || r.front === 'en')) e.front = r.front;
   if (isInt(r.ms, 0, MAX_THINK)) e.ms = r.ms;
+  if (r.hint === true) e.hint = true;
   return e;
 }
 

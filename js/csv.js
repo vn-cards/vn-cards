@@ -1,16 +1,19 @@
 // csv.js: cards in and out as a spreadsheet file (CSV). Import reads comma-, semicolon- or tab-separated text with a
-// header row (vi / en / note / tags, or Vietnamese / English / Notes / Section…); without one, the columns are taken
-// in that order. Anything read is untrusted text: io.sanitizeCard checks each card before it is saved.
+// header row (vi / en / note / tags, or Vietnamese / English / Notes / Section…, and from v0.10.0 example /
+// example_en: a sentence that uses the word, and its English); without one, the first four columns are taken in that
+// order. Anything read is untrusted text: io.sanitizeCard checks each card before it is saved.
 
 import { clean } from './viet.js';
-import { cleanTags, cleanWord, fitText, MAX_WORD, MAX_MEANING, MAX_TEXT } from './io.js';
+import { cleanTags, cleanWord, fitText, MAX_WORD, MAX_MEANING, MAX_TEXT, MAX_EXAMPLE } from './io.js';
 
 const MAX_ROWS = 20000;
 const HEADERS = {
   vi: ['vi', 'vietnamese', 'tiếng việt', 'tieng viet', 'front', 'word', 'từ', 'tu'],
   en: ['en', 'english', 'meaning', 'back', 'definition', 'nghĩa', 'nghia'],
-  note: ['note', 'notes', 'extra', 'example', 'ghi chú'],
+  note: ['note', 'notes', 'extra', 'ghi chú'],
   tags: ['tags', 'tag', 'section', 'deck', 'topic'],
+  ex: ['example', 'sentence', 'example sentence', 'ví dụ', 'vi du', 'câu ví dụ'],
+  exEn: ['example_en', 'example en', 'example english', 'sentence_en', 'sentence en', 'translation'],
   // a mark here asks Sync to delete the word, and Import never adds it
   del: ['delete', 'remove', 'xoá', 'xóa'],
 };
@@ -46,8 +49,8 @@ export function parseCsv(text) {
 }
 
 /**
- * CSV text → { cards: [{ vi, en, note, tags, del? }], skipped, header (true if a header row was found), cols (the
- * columns the file has: vi, en, note, tags, del), odd (delete-column texts that are neither a mark nor blank / no),
+ * CSV text → { cards: [{ vi, en, note, tags, ex, exEn, del? }], skipped, header (true if a header row was found), cols
+ * (the columns the file has: vi, en, note, tags, ex, exEn, del), odd (delete-column texts that are neither a mark nor blank / no),
  * cut (true if rows past MAX_ROWS were left unread) }. del: true marks a row whose delete column holds a MARKS mark
  * (only read when the header names that column). Text is cut the way io.sanitizeCard cuts it.
  */
@@ -68,7 +71,10 @@ export function cardsFromCsv(text) {
     const get = (k) => (at[k] !== undefined && r[at[k]] !== undefined ? unguard(r[at[k]].normalize('NFC').trim()) : '');
     const vi = cleanWord(get('vi'));
     if (!vi || vi.length > MAX_WORD) { skipped++; continue; }
-    const card = { vi, en: fitText(get('en'), MAX_MEANING), note: fitText(get('note'), MAX_TEXT), tags: cleanTags(get('tags')) };
+    const card = {
+      vi, en: fitText(get('en'), MAX_MEANING), note: fitText(get('note'), MAX_TEXT), tags: cleanTags(get('tags')),
+      ex: fitText(get('ex'), MAX_EXAMPLE), exEn: fitText(get('exEn'), MAX_EXAMPLE),
+    };
     if (header) {
       const mark = cleanWord(get('del')).toLowerCase();
       if (MARKS.includes(mark)) card.del = true;
@@ -113,9 +119,10 @@ export function planImport(existing, incoming) {
  * Sync: make the cards match a master list file kept somewhere else (by hand, or by an assistant). The file is the
  * source of truth for every word in it, matched by its Vietnamese as in planImport:
  *   - a word not here is added;
- *   - a word here takes the file's spelling, meaning, note and lists; its id, and so its practice history, stays.
- *     A column the file doesn't have (cols) changes nothing: its field keeps the value here. A blank cell in a column
- *     it has clears the field (counted apart, as clearMeaning / clearNote);
+ *   - a word here takes the file's spelling, meaning, note, example sentence (ex, exEn: one change) and lists; its
+ *     id, and so its practice history, stays. A column the file doesn't have (cols) changes nothing: its field keeps
+ *     the value here. A blank cell in a column it has clears the field (counted apart, as clearMeaning / clearNote /
+ *     clearExample);
  *   - order follows the file (it decides which new words come first). Words here that the file doesn't have keep
  *     everything but their place: they move after the file's words, in their own order;
  *   - a word whose row is marked for deletion (del) is deleted here, every copy of it; the mark wins over an unmarked
@@ -126,8 +133,9 @@ export function planImport(existing, incoming) {
  * since then is applied: a field whose cell is the same as in base keeps the value here (an edit made here stays), and
  * a word deleted here whose row hasn't changed isn't added again.
  * existing: cards here, in their order. incoming, cols: cardsFromCsv's cards and cols.
- * Returns { add (new cards: vi, en, note, tags, order), update (whole cards here that change), remove (whole cards
- * here to delete), counts: { add, spelling, meaning, note, clearMeaning, clearNote, lists, leave, remove }, lists:
+ * Returns { add (new cards: vi, en, note, tags, ex, exEn, order), update (whole cards here that change), remove (whole
+ * cards here to delete), counts: { add, spelling, meaning, note, clearMeaning, clearNote, lists, leave, remove, example,
+ * clearExample }, lists:
  * [{ tag, plus, minus }] (words joining or leaving each list; leave counts the leavings of words that stay),
  * notInFile, order (count of cards that only move), unmatched (marked words that aren't here, as the file spells them),
  * kept (words deleted here that the file still has, unchanged) }.
@@ -143,7 +151,7 @@ export function planSync(existing, incoming, cols = ['vi', 'en', 'note', 'tags']
   const unmatched = [...marked].filter(([k]) => !here.has(k)).map(([, vi]) => vi);
 
   const add = [], update = [];
-  const counts = { add: 0, spelling: 0, meaning: 0, note: 0, clearMeaning: 0, clearNote: 0, lists: 0, leave: 0, remove: 0 };
+  const counts = { add: 0, spelling: 0, meaning: 0, note: 0, clearMeaning: 0, clearNote: 0, lists: 0, leave: 0, remove: 0, example: 0, clearExample: 0 };
   const lists = new Map();
   const bump = (tag, way) => { const d = lists.get(tag) || { tag, plus: 0, minus: 0 }; d[way]++; lists.set(tag, d); };
   const remove = existing.filter((c) => marked.has(key(c.vi)));
@@ -155,7 +163,7 @@ export function planSync(existing, incoming, cols = ['vi', 'en', 'note', 'tags']
   for (const [k, f] of file) {
     const c = here.get(k), prev = was ? was.get(k) : null;
     if (!c) {
-      if (prev && ['vi', 'en', 'note', 'tags'].every((x) => same(prev[x], f[x]))) { kept++; continue; } // deleted here
+      if (prev && FIELDS.every((x) => same(prev[x], f[x]))) { kept++; continue; } // deleted here
       add.push({ ...f, order: order++ });
       counts.add++;
       f.tags.forEach((t) => bump(t, 'plus'));
@@ -167,12 +175,14 @@ export function planSync(existing, incoming, cols = ['vi', 'en', 'note', 'tags']
     const take = (x, mine) => (!has.has(x) || (prev && same(prev[x], f[x])) ? mine : f[x]);
     const vi = prev && prev.vi === f.vi ? c.vi : f.vi;
     const en = take('en', c.en || ''), note = take('note', c.note || ''), tags = take('tags', had);
+    const ex = take('ex', c.ex || ''), exEn = take('exEn', c.exEn || '');
     const join = tags.filter((t) => !had.includes(t)), leave = had.filter((t) => !tags.includes(t));
     counts.leave += leave.length;
     const changes = [
       c.vi !== vi && 'spelling',
       (c.en || '') !== en && (en ? 'meaning' : 'clearMeaning'),
       (c.note || '') !== note && (note ? 'note' : 'clearNote'),
+      ((c.ex || '') !== ex || (c.exEn || '') !== exEn) && (ex || exEn ? 'example' : 'clearExample'),
       (join.length || leave.length) && 'lists',
     ].filter(Boolean);
     changes.forEach((x) => counts[x]++);
@@ -180,7 +190,7 @@ export function planSync(existing, incoming, cols = ['vi', 'en', 'note', 'tags']
     leave.forEach((t) => bump(t, 'minus'));
     if (changes.length || c.order !== order) {
       if (!changes.length) moved++;
-      update.push({ ...c, vi, en, note, tags, order });
+      update.push({ ...c, vi, en, note, tags, ex, exEn, order });
     }
     order++;
   }
@@ -194,7 +204,10 @@ export function planSync(existing, incoming, cols = ['vi', 'en', 'note', 'tags']
   return { add, update, remove, counts, lists: [...lists.values()], notInFile, order: moved, unmatched, kept };
 }
 
-/** A file's rows by word (key): { file: Map of { vi, en, note, tags } (a repeated word's lists joined), marked }. */
+/** The fields a list file sets on a card. */
+const FIELDS = ['vi', 'en', 'note', 'tags', 'ex', 'exEn'];
+
+/** A file's rows by word (key): { file: Map of { vi, en, note, tags, ex, exEn } (a repeated word's lists joined), marked }. */
 function fileRows(incoming, key) {
   const file = new Map(), marked = new Map();
   for (const c of incoming) {
@@ -202,7 +215,7 @@ function fileRows(incoming, key) {
     if (c.del) { if (!marked.has(k)) marked.set(k, c.vi); continue; }
     const e = file.get(k);
     if (e) e.tags = cleanTags([...e.tags, ...(c.tags || [])]);
-    else file.set(k, { vi: c.vi, en: c.en || '', note: c.note || '', tags: c.tags || [] });
+    else file.set(k, { vi: c.vi, en: c.en || '', note: c.note || '', tags: c.tags || [], ex: c.ex || '', exEn: c.exEn || '' });
   }
   for (const k of marked.keys()) file.delete(k);
   return { file, marked };
@@ -223,7 +236,7 @@ const cell = (v) => {
 
 /** Cards → CSV text with a header row (opens in a spreadsheet; imports back into vn-cards). */
 export function toCsv(cards) {
-  const lines = [['vi', 'en', 'note', 'tags'].join(',')];
-  for (const c of cards) lines.push([c.vi, c.en, c.note, (c.tags || []).join('; ')].map(cell).join(','));
+  const lines = [['vi', 'en', 'note', 'tags', 'example', 'example_en'].join(',')];
+  for (const c of cards) lines.push([c.vi, c.en, c.note, (c.tags || []).join('; '), c.ex, c.exEn].map(cell).join(','));
   return '\uFEFF' + lines.join('\r\n') + '\r\n';
 }

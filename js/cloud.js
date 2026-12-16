@@ -197,13 +197,13 @@ export async function markOf(text) {
  */
 export function needsReview(p, read, { first = false, size = 0 } = {}) {
   const n = p.counts;
-  const edits = (n.spelling || 0) + (n.meaning || 0) + (n.note || 0) + (n.clearMeaning || 0) + (n.clearNote || 0);
+  const edits = (n.spelling || 0) + (n.meaning || 0) + (n.note || 0) + (n.example || 0) + (n.clearMeaning || 0) + (n.clearNote || 0) + (n.clearExample || 0);
   const many = Math.max(20, Math.ceil(size * 0.05));
   if (n.remove) return 'deletes';
   if (read.odd.length) return 'marks';
   if (read.cut) return 'cut';
   if (first && (edits || n.leave)) return 'first';
-  if ((n.clearMeaning || 0) + (n.clearNote || 0) > 10) return 'clears';
+  if ((n.clearMeaning || 0) + (n.clearNote || 0) + (n.clearExample || 0) > 10) return 'clears';
   if (edits > many) return 'edits';
   if ((n.leave || 0) > many) return 'lists';
   if ((n.add || 0) > MANY_NEW) return 'adds';

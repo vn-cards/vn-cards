@@ -10,9 +10,9 @@ import { h, view, setView, toast, stamp, shareOrDownload } from './ui.js';
 import { db } from './db.js';
 import {
   makeBackup, readBackup, sanitizeSettings, sanitizeCard, SETTING_DEFAULTS, KINDS, MAX_WORD, MAX_MEANING, MAX_TEXT, newId, wellFormed,
-  cleanWord, MAX_THINK,
+  cleanWord, MAX_THINK, MAX_EXAMPLE,
 } from './io.js';
-import { check, clean, plain, codeLabel, spellingChoices } from './viet.js';
+import { check, clean, plain, codeLabel, spellingChoices, findWord } from './viet.js';
 import { AGAIN, HARD, GOOD, EASY, rate, preview, spanWords, buildSession, requeue, freshState, nextDue, slips, lists } from './srs.js';
 import { cardsFromCsv, planImport, planSync, toCsv } from './csv.js';
 import { MASTER, PROGRESS, repoName, keyOf, readMaster, readProgress, writeProgress, progressSummary, needsReview, digest, markOf } from './cloud.js';
@@ -384,7 +384,7 @@ function drawFace() {
   const viSide = () => [h('p', { class: 'vi', lang: 'vi', text: c.vi }), h('div', { class: 'row' }, hearBtn(c.vi))];
   const enSide = () => [h('p', { class: 'en', text: c.en || '(no meaning on this card)' })];
   const frontVi = app.settings.flashFront !== 'en';
-  const back = fl.flipped ? [h('hr'), ...(frontVi ? enSide() : viSide()), c.note ? h('p', { class: 'muted', lang: 'vi', text: c.note }) : null] : [];
+  const back = fl.flipped ? [h('hr'), ...(frontVi ? enSide() : viSide()), c.note ? h('p', { class: 'muted', lang: 'vi', text: c.note }) : null, exampleBlock(c)] : [];
   ui.face.replaceChildren(...present(...(frontVi ? viSide() : enSide()), ...back));
   ui.tip.textContent = fl.flipped ? (COARSE() ? 'Swipe right: Know · swipe left: Still learning.' : 'Keys: → Know · ← Still learning.')
     : (COARSE() ? 'Tap the card to flip it.' : 'Space flips the card.');
@@ -877,10 +877,12 @@ const CALM = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 /** The tip under a Meaning card: how to flip it, then how to rate it, by touch or by keys. */
 function meaningTip(phase) {
   if (phase === 'ask') return COARSE() ? 'Tap the card to see the meaning.' : 'Space or Enter shows the meaning.';
-  return COARSE() ? 'Swipe right: Good · swipe left: Again.' : 'Keys: 1 Again · 2 Hard · 3 Good · 4 Easy.';
+  const hinted = !!(app.session && app.session.hinted);
+  if (COARSE()) return hinted ? 'You used the sentence: swipe right = Hard · swipe left: Again.' : 'Swipe right: Good · swipe left: Again.';
+  return 'Keys: 1 Again · 2 Hard · 3 Good · 4 Easy.' + (hinted ? ' Enter = Hard (you used the sentence).' : '');
 }
 
-/** Tap or swipe on a Meaning card. Before the flip, any tap or swipe shows the meaning; after it, a swipe rates. */
+/** Tap or swipe on a Meaning card. Before the flip, any tap or swipe shows the meaning; after it, a swipe rates (right = Good, or Hard after the sentence hint). */
 function watchMeaningSwipes(card) {
   const live = () => { const r = app.session; return r && r.ui && r.ui.card === card && r.current && r.current.kind === 'mean' ? r : null; };
   watchSwipe(card, {
@@ -888,7 +890,7 @@ function watchMeaningSwipes(card) {
     onTap: () => { const r = live(); if (r && r.phase === 'ask') reveal(); },
     onDrag: (dx) => {
       const r = live();
-      if (r && r.phase === 'shown') dragLook(card, dx, 'Good', 'Again');
+      if (r && r.phase === 'shown') dragLook(card, dx, r.hinted ? 'Hard' : 'Good', 'Again');
     },
     onCancel: () => settleCard(card),
     onSwipe: (dir) => {
@@ -897,7 +899,7 @@ function watchMeaningSwipes(card) {
       if (r.phase === 'ask') { settleCard(card); reveal(); return; }
       if (r.phase !== 'shown') { settleCard(card); return; }
       flyOff(card, dir === 'right' ? 1 : -1);
-      answer(dir === 'right' ? GOOD : AGAIN, []); // inside the gesture, so the next word can be said aloud
+      answer(dir === 'right' ? okRating() : AGAIN, []); // inside the gesture, so the next word can be said aloud
     },
   });
 }
@@ -951,6 +953,53 @@ const present = (...parts) => parts.filter(Boolean);
 
 const hearBtn = (text) => (currentVoice() ? h('button', { type: 'button', class: 'small', 'aria-label': 'Hear it', onclick: () => say(text) }, '🔊 Hear it') : null);
 
+// ---------- Example sentences (v0.10.0) ----------
+// A card can carry a sentence that uses its word (ex) and the sentence's English (exEn). After an answer the card shows
+// both, the word in bold. Before one, the Sentence button shows the Vietnamese sentence as a hint: on a Writing card
+// with the word blanked out (it is the answer), on a Meaning card read aloud too. A right answer after the hint counts
+// as Hard, not Good, so the word comes back a little sooner, and the answer log marks it (hint).
+
+/** The sentence's text with the card's word in bold, or blanked out. */
+function sentenceParts(card, blank = false) {
+  const s = card.ex || '', w = findWord(s, card.vi);
+  if (!w) return [s];
+  return [s.slice(0, w.at), blank ? h('span', { class: 'blank', text: '…' }) : h('b', { text: s.slice(w.at, w.at + w.len) }), s.slice(w.at + w.len)];
+}
+
+/** The example under an answer; null when the card has none. */
+const exampleBlock = (card) => (card.ex ? h('div', { class: 'example' },
+  h('p', { class: 'ex-vi', lang: 'vi' }, sentenceParts(card)),
+  card.exEn ? h('p', { class: 'ex-en', text: card.exEn }) : null) : null);
+
+/** The example under a practice answer: the hint above (if shown) goes, so the sentence isn't there twice. */
+function answerExample(card) {
+  const r = app.session;
+  if (r && r.ui) r.ui.prompt.querySelectorAll('.hint-ex').forEach((e) => e.remove());
+  return exampleBlock(card);
+}
+
+/** The Sentence button on a question; null when the card has no sentence, or (Writing) the word can't be hidden in it. */
+function sentenceBtn(item) {
+  const card = item.card, blank = item.kind === 'spell';
+  if (!card.ex || (blank && !findWord(card.ex, card.vi))) return null;
+  return h('button', { type: 'button', class: 'small sentence', onclick: () => showSentence() }, '💬 Sentence');
+}
+
+/** The hint: the sentence under the word, above any choices, once per question. */
+function showSentence() {
+  const r = app.session;
+  if (!r || !r.current || r.hinted || !['ask', 'pick', 'mpick'].includes(r.phase) || !r.current.card.ex) return;
+  const card = r.current.card, blank = r.current.kind === 'spell';
+  r.hinted = true;
+  r.ui.prompt.querySelectorAll('button.sentence').forEach((b) => { b.disabled = true; });
+  r.ui.prompt.append(h('p', { class: 'ex-vi hint-ex', lang: 'vi' }, sentenceParts(card, blank)));
+  if (!blank && app.settings.sayPrompt) say(card.ex);
+  if (blank && !r.ui.input.hidden) r.ui.input.focus({ preventScroll: true });
+}
+
+/** The rating a right answer gets: Good, or Hard after the sentence hint. */
+const okRating = () => (app.session && app.session.hinted ? HARD : GOOD);
+
 function sayPrompt(item) {
   if (item && app.settings.sayPrompt) say(item.card.vi);
 }
@@ -962,6 +1011,7 @@ function show(item) {
   r.typed = '';
   r.mistakes = [];
   r.choice = null;
+  r.hinted = false; // the sentence hint (v0.10.0)
   r.clock = startClock();
   ui.left.textContent = `${r.items.length} left`;
   if (r.mode === 'learn') {
@@ -981,7 +1031,7 @@ function show(item) {
   else if (choice) showPick(item, choice, tags);
   else if (item.kind === 'spell') {
     ui.label.textContent = 'Write it in Vietnamese';
-    ui.prompt.replaceChildren(h('p', { class: 'en', text: item.card.en || '(no meaning on this card: listen)' }), h('div', { class: 'row' }, hearBtn(item.card.vi), tags));
+    ui.prompt.replaceChildren(h('p', { class: 'en', text: item.card.en || '(no meaning on this card: listen)' }), h('div', { class: 'row' }, hearBtn(item.card.vi), sentenceBtn(item), tags));
     ui.input.hidden = false;
     ui.input.value = '';
     ui.input.placeholder = 'Type the Vietnamese';
@@ -991,7 +1041,7 @@ function show(item) {
     ui.input.focus({ preventScroll: true });
   } else {
     ui.label.textContent = 'What does it mean?';
-    ui.prompt.replaceChildren(h('p', { class: 'vi', lang: 'vi', text: item.card.vi }), h('div', { class: 'row' }, hearBtn(item.card.vi), tags));
+    ui.prompt.replaceChildren(h('p', { class: 'vi', lang: 'vi', text: item.card.vi }), h('div', { class: 'row' }, hearBtn(item.card.vi), sentenceBtn(item), tags));
     ui.input.hidden = true;
     ui.buttons.replaceChildren(h('button', { type: 'button', class: 'primary', onclick: () => reveal() }, 'Show the meaning'));
   }
@@ -1008,7 +1058,7 @@ function showPick(item, choice, tags) {
   r.choice = choice;
   const keys = !COARSE();
   ui.label.textContent = 'New word: pick the spelling';
-  ui.prompt.replaceChildren(h('p', { class: 'en', text: item.card.en || '(no meaning on this card: listen)' }), h('div', { class: 'row' }, hearBtn(item.card.vi), tags));
+  ui.prompt.replaceChildren(h('p', { class: 'en', text: item.card.en || '(no meaning on this card: listen)' }), h('div', { class: 'row' }, hearBtn(item.card.vi), sentenceBtn(item), tags));
   ui.choices.replaceChildren(...choice.options.map((o, i) => h('button', { type: 'button', class: 'choice', lang: 'vi', 'data-o': o, onclick: () => pick(o) },
     keys ? h('small', { text: String(i + 1) }) : null, h('span', { text: o }))));
   ui.choices.classList.toggle('long', choice.options.some((o) => o.length > 12)); // long phrases: one per row
@@ -1028,7 +1078,7 @@ function showMeaningPick(item, choice, tags) {
   const keys = !COARSE();
   ui.card.classList.remove('swipeable');
   ui.label.textContent = 'Pick the meaning';
-  ui.prompt.replaceChildren(h('p', { class: 'vi', lang: 'vi', text: item.card.vi }), h('div', { class: 'row' }, hearBtn(item.card.vi), tags));
+  ui.prompt.replaceChildren(h('p', { class: 'vi', lang: 'vi', text: item.card.vi }), h('div', { class: 'row' }, hearBtn(item.card.vi), sentenceBtn(item), tags));
   ui.choices.replaceChildren(...choice.options.map((o, i) => h('button', { type: 'button', class: 'choice meaning', 'data-o': o, onclick: () => pickMeaning(o) },
     keys ? h('small', { text: String(i + 1) }) : null, h('span', { text: o }))));
   ui.choices.classList.add('long');
@@ -1042,7 +1092,7 @@ function pickMeaning(opt) {
   if (!r || r.phase !== 'mpick') return;
   stopClock(r.clock);
   r.typed = opt;
-  if (opt === r.choice.answer) { toast(`✓ ${opt}`, 1500); answer(GOOD, []); return; }
+  if (opt === r.choice.answer) { toast(`✓ ${opt}`, 1500); answer(okRating(), []); return; }
   meaningMiss(opt);
 }
 
@@ -1057,7 +1107,8 @@ function meaningMiss(picked) {
   ui.feedback.replaceChildren(...present(
     picked ? h('p', { class: 'bad', text: '✗ Not quite' }) : null,
     h('p', { class: 'en', text: card.en }),
-    card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null));
+    card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null,
+    answerExample(card)));
   ui.tip.textContent = '';
   ui.buttons.replaceChildren(h('button', { type: 'button', class: 'primary', onclick: () => answer(AGAIN, []) }, 'Continue'));
 }
@@ -1086,7 +1137,7 @@ function pick(opt) {
   const card = r.current.card, ui = r.ui;
   r.typed = opt;
   const res = check(card.vi, opt);
-  if (res.ok) { toast(`✓ ${opt}`, 1500); answer(GOOD, []); return; } // on to the next card inside this tap
+  if (res.ok) { toast(`✓ ${opt}`, 1500); answer(okRating(), []); return; } // on to the next card inside this tap
   r.phase = 'wrong';
   r.mistakes = res.mistakes.map((m) => m.code);
   if (app.settings.sayAnswer) say(card.vi);
@@ -1095,7 +1146,8 @@ function pick(opt) {
   ui.feedback.replaceChildren(...present(
     h('p', { class: 'bad', text: '✗ Not quite' }),
     res.mistakes.length ? h('ul', { class: 'mistakes' }, res.mistakes.map((m) => h('li', { lang: 'vi', text: m.text }))) : null,
-    card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null));
+    card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null,
+    answerExample(card)));
   ui.tip.textContent = '';
   ui.input.hidden = false;
   ui.input.value = '';
@@ -1109,14 +1161,15 @@ function primary() {
   const r = app.session;
   if (!r || !r.current) return;
   if (r.phase === 'ask') { if (r.current.kind === 'spell') doCheck(); else reveal(); }
-  else if (r.phase === 'right') answer(GOOD, []);
+  else if (r.phase === 'right') answer(okRating(), []);
   else if (r.phase === 'wrong') retype();
   else if (r.phase === 'mwrong') answer(AGAIN, []);
 }
 
 const answerLine = (card) => h('div', { class: 'answer' },
   h('p', { class: 'vi', lang: 'vi', text: card.vi }),
-  card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null);
+  card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null,
+  answerExample(card));
 
 function ratingBtn(rating, label, ms, cls) {
   return h('button', { type: 'button', class: cls || null, onclick: () => answer(rating, rating === AGAIN ? app.session.mistakes : []) },
@@ -1139,8 +1192,8 @@ function doCheck() {
     ui.feedback.replaceChildren(
       h('p', { class: 'ok', text: '✓ Right' + (res.also ? ` (the card spells it ${res.also})` : '') }),
       answerLine(card));
-    if (inRounds(r)) ui.buttons.replaceChildren(h('button', { type: 'button', class: 'primary', onclick: () => answer(GOOD, []) }, 'Continue'));
-    else ui.buttons.replaceChildren(ratingBtn(HARD, 'Hard', p[HARD]), ratingBtn(GOOD, 'Good', p[GOOD], 'primary'), ratingBtn(EASY, 'Easy', p[EASY]));
+    if (inRounds(r)) ui.buttons.replaceChildren(h('button', { type: 'button', class: 'primary', onclick: () => answer(okRating(), []) }, 'Continue'));
+    else ui.buttons.replaceChildren(ratingBtn(HARD, 'Hard', p[HARD], r.hinted ? 'primary' : null), ratingBtn(GOOD, 'Good', p[GOOD], r.hinted ? null : 'primary'), ratingBtn(EASY, 'Easy', p[EASY]));
   } else {
     r.phase = 'wrong';
     r.mistakes = res.mistakes.map((m) => m.code);
@@ -1154,10 +1207,11 @@ function doCheck() {
       res.perSyllable.length ? compare : answerLine(card),
       h('p', { class: 'muted' }, 'You wrote: ', h('span', { class: 'typed', lang: 'vi', text: typed })),
       res.mistakes.length ? h('ul', { class: 'mistakes' }, res.mistakes.map((m) => h('li', { lang: 'vi', text: m.text }))) : null,
-      card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null));
+      card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null,
+      answerExample(card)));
     ui.input.value = '';
     ui.input.placeholder = 'Type it once, correctly';
-    ui.buttons.replaceChildren(missBtn(p), h('button', { type: 'button', onclick: () => answer(GOOD, []) }, 'I was right'));
+    ui.buttons.replaceChildren(missBtn(p), h('button', { type: 'button', onclick: () => answer(okRating(), []) }, 'I was right'));
   }
 }
 
@@ -1192,8 +1246,8 @@ function reveal() {
   stopClock(r.clock); // the time to recall: until the meaning is shown
   r.phase = 'shown';
   const p = r.mode === 'practice' ? {} : previewNow(r.current); // Practice again schedules nothing: no times on the buttons
-  ui.feedback.replaceChildren(...present(h('p', { class: 'en', text: card.en || '(no meaning on this card)' }), card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null));
-  ui.buttons.replaceChildren(ratingBtn(AGAIN, 'Again', p[AGAIN]), ratingBtn(HARD, 'Hard', p[HARD]), ratingBtn(GOOD, 'Good', p[GOOD], 'primary'), ratingBtn(EASY, 'Easy', p[EASY]));
+  ui.feedback.replaceChildren(...present(h('p', { class: 'en', text: card.en || '(no meaning on this card)' }), card.note ? h('p', { class: 'muted', lang: 'vi', text: card.note }) : null, answerExample(card)));
+  ui.buttons.replaceChildren(ratingBtn(AGAIN, 'Again', p[AGAIN]), ratingBtn(HARD, 'Hard', p[HARD], r.hinted ? 'primary' : null), ratingBtn(GOOD, 'Good', p[GOOD], r.hinted ? null : 'primary'), ratingBtn(EASY, 'Easy', p[EASY]));
   ui.tip.textContent = meaningTip('shown');
 }
 
@@ -1204,7 +1258,7 @@ function answer(rating, mistakes) {
   const item = r.current, now = Date.now(), practice = r.mode === 'practice';
   // Practice again keeps the answer in the log only: the schedule (the item's state) stays as it was
   const next = practice ? null : rate(item.state || freshState(item.card.id, item.kind, now), rating, now);
-  const entry = { id: newId(now), key: item.key, at: now, rating, mistakes, answer: (r.typed || '').slice(0, 200), via: VIA_OF[r.mode], how: r.how, ...timeOf(r.clock) };
+  const entry = { id: newId(now), key: item.key, at: now, rating, mistakes, answer: (r.typed || '').slice(0, 200), via: VIA_OF[r.mode], how: r.how, ...timeOf(r.clock), ...(r.hinted ? { hint: true } : {}) };
   const wasSeen = r.seen.has(item.key), rightAdded = !wasSeen && rating >= HARD && !mistakes.length ? 1 : 0;
   const missedAdded = practice && rating === AGAIN && !r.missed.includes(item.card.id);
   // one step of undo: everything needed to put this answer back as if it had not been given
@@ -1261,13 +1315,13 @@ function undo() {
 
 /**
  * Keys on a computer. Picking a spelling: 1–4. Meaning cards: Space or Enter shows the meaning, then 1–4 rate it
- * (Enter = Good). Ctrl+Z or ⌘Z
+ * (Enter = Good, or Hard after the sentence hint). S shows the example sentence. Ctrl+Z or ⌘Z
  * takes back the last answer, except while the answer box has text in it (there it undoes typing, as usual).
  */
 function onKey(e) {
   if (/^#flash(\/|$)/.test(location.hash)) { flashKey(e); return; }
   const r = app.session;
-  if (!r || !r.ui || !/^#(review|learn|practice)(\/|$)/.test(location.hash) || e.isComposing || e.keyCode === 229 || e.altKey) return;
+  if (!r || !r.ui || !/^#(review|learn|practice|drill)(\/|$)/.test(location.hash) || e.isComposing || e.keyCode === 229 || e.altKey) return;
   const at = e.target instanceof Element ? e.target : null;
   const inBox = at && at.closest('input, textarea, select');
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
@@ -1276,6 +1330,11 @@ function onKey(e) {
   }
   if (e.ctrlKey || e.metaKey || inBox || (at && at.closest('button, a'))) return;
   if (!r.current || e.repeat) return; // the done screen has no question; a held key answers once
+  if (e.key.toLowerCase() === 's' && !e.shiftKey && r.ui.prompt.querySelector('button.sentence:not(:disabled)')) {
+    e.preventDefault();
+    showSentence();
+    return;
+  }
   if (r.phase === 'pick' && /^[1-9]$/.test(e.key)) {
     const o = r.choice.options[Number(e.key) - 1];
     if (o) { e.preventDefault(); pick(o); }
@@ -1290,7 +1349,7 @@ function onKey(e) {
   if (!r.current || r.current.kind !== 'mean') return;
   if (r.phase === 'ask' && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); reveal(); }
   else if (r.phase === 'shown' && /^[1-4]$/.test(e.key)) { e.preventDefault(); answer(Number(e.key), []); }
-  else if (r.phase === 'shown' && e.key === 'Enter') { e.preventDefault(); answer(GOOD, []); }
+  else if (r.phase === 'shown' && e.key === 'Enter') { e.preventDefault(); answer(okRating(), []); }
 }
 
 function drawDone() {
@@ -1417,7 +1476,7 @@ async function syncPlan(text, baseText = null) {
   const existing = (await db.all('cards')).sort(byOrder);
   const p = planSync(existing, read.cards, read.cols, baseText === null ? null : cardsFromCsv(baseText).cards);
   const n = p.counts;
-  const inStep = !p.add.length && !n.spelling && !n.meaning && !n.note && !n.clearMeaning && !n.clearNote && !n.lists && !p.order && !n.remove;
+  const inStep = !p.add.length && !n.spelling && !n.meaning && !n.note && !n.clearMeaning && !n.clearNote && !n.lists && !p.order && !n.remove && !n.example && !n.clearExample;
   // things worth knowing even when nothing changes
   const notes = [
     p.unmatched.length ? `Marked for deletion but not here, so nothing to delete: ${nameList(p.unmatched)}.` : '',
@@ -1431,9 +1490,9 @@ async function syncPlan(text, baseText = null) {
 /** The confirm text for a plan: what it adds, changes, clears and deletes. name: the list file's name. */
 function syncSay({ read, p, notes }, name) {
   const n = p.counts;
-  const changed = [['spelling', n.spelling], ['meaning', n.meaning], ['note', n.note]].filter(([, k]) => k).map(([w, k]) => plural(k, w));
-  const cleared = [['meaning', n.clearMeaning], ['note', n.clearNote]].filter(([, k]) => k).map(([w, k]) => plural(k, w));
-  const absent = [['en', 'meanings'], ['note', 'notes'], ['tags', 'lists']].filter(([k]) => !read.cols.includes(k)).map(([, w]) => w);
+  const changed = [['spelling', n.spelling], ['meaning', n.meaning], ['note', n.note], ['sentence', n.example]].filter(([, k]) => k).map(([w, k]) => plural(k, w));
+  const cleared = [['meaning', n.clearMeaning], ['note', n.clearNote], ['sentence', n.clearExample]].filter(([, k]) => k).map(([w, k]) => plural(k, w));
+  const absent = [['en', 'meanings'], ['note', 'notes'], ['tags', 'lists'], ['ex', 'sentences']].filter(([k]) => !read.cols.includes(k)).map(([, w]) => w);
   const top = [...p.lists].sort((a, b) => b.plus + b.minus - (a.plus + a.minus)).slice(0, 6)
     .map((l) => `“${l.tag}” ${[l.plus ? '+' + l.plus : '', l.minus ? '−' + l.minus : ''].filter(Boolean).join(' ')}`);
   const doomed = [...new Set(p.remove.map((c) => c.vi))];
@@ -1796,17 +1855,21 @@ async function renderCard(id) {
   const vi = h('input', { type: 'text', id: 'f-vi', lang: 'vi', maxlength: MAX_WORD, autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', 'data-autofocus': isNew });
   const en = h('input', { type: 'text', id: 'f-en', maxlength: MAX_MEANING, autocomplete: 'off' });
   const note = h('textarea', { id: 'f-note', maxlength: MAX_TEXT, rows: 3, lang: 'vi' });
+  const ex = h('textarea', { id: 'f-ex', maxlength: MAX_EXAMPLE, rows: 2, lang: 'vi' });
+  const exEn = h('input', { type: 'text', id: 'f-ex-en', maxlength: MAX_EXAMPLE, autocomplete: 'off' });
   const tags = h('input', { type: 'text', id: 'f-tags', autocomplete: 'off', autocapitalize: 'off' });
   vi.value = c ? c.vi : '';
   en.value = c ? c.en : '';
   note.value = c ? c.note : '';
+  ex.value = c ? c.ex || '' : '';
+  exEn.value = c ? c.exEn || '' : '';
   tags.value = c ? c.tags.join(', ') : '';
 
   const save = async (e) => {
     e.preventDefault();
     const all = await db.all('cards');
     const rec = sanitizeCard({
-      id: c ? c.id : newId(), vi: vi.value, en: en.value, note: note.value, tags: tags.value,
+      id: c ? c.id : newId(), vi: vi.value, en: en.value, note: note.value, ex: ex.value, exEn: exEn.value, tags: tags.value,
       added: c ? c.added : Date.now(), order: c ? c.order : maxOrder(all) + 1, source: c ? c.source : 'typed',
     });
     if (!rec) { toast('Type the Vietnamese first.'); vi.focus(); return; }
@@ -1815,7 +1878,7 @@ async function renderCard(id) {
     requestPersist();
     if (isNew) { // stay here for the next word
       toast(`Added “${rec.vi}”.`, 2500);
-      vi.value = ''; en.value = ''; note.value = '';
+      vi.value = ''; en.value = ''; note.value = ''; ex.value = ''; exEn.value = '';
       vi.focus();
     } else { toast('Saved.', 2000); location.hash = app.backTo.hash; }
   };
@@ -1835,6 +1898,8 @@ async function renderCard(id) {
       field('Vietnamese (alternatives split by /)', vi),
       field('Meaning', en),
       field('Note (shown after you answer)', note),
+      field('Example sentence (uses the word: a hint while you practise)', ex),
+      field('The sentence in English', exEn),
       field('Tags (split by commas)', tags),
       h('div', { class: 'row' },
         h('button', { type: 'submit', class: 'primary' }, isNew ? 'Add' : 'Save'),

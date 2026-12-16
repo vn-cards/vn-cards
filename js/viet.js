@@ -31,6 +31,23 @@ export function plain(s) {
 }
 
 /**
+ * Where a card's word stands in a sentence: { at, len } (in the sentence's own text) or null. vi may hold alternatives
+ * split by "/"; the first one found counts. Whole syllables only, any case: "Đầu" is found in "đau đầu" but "in" is not
+ * found in "tin". Used to bold the word in an example sentence, or to blank it out.
+ */
+export function findWord(sentence, vi) {
+  const s = String(sentence ?? '').normalize('NFC');
+  for (const form of String(vi ?? '').split('/')) {
+    const w = form.normalize('NFC').trim().replace(/\s+/g, ' ');
+    if (!w) continue;
+    const body = w.split(' ').map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+');
+    const m = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${body}(?![\\p{L}\\p{M}\\p{N}])`, 'iu').exec(s);
+    if (m) return { at: m.index, len: m[0].length };
+  }
+  return null;
+}
+
+/**
  * One syllable → { text, base (letters with vowel marks, no tone), tone, skeleton (plain a–z), initial, vowel, final, ok }.
  * ok is false for anything that isn't letters with at most one tone mark.
  */

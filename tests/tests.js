@@ -6,7 +6,7 @@ import { APP, VERSION } from '../js/config.js';
 import { h } from '../js/ui.js';
 import { makeDb, STORES } from '../js/db.js';
 import { makeBackup, readBackup, SANITIZE, BACKUP_KIND, BACKUP_FORMAT, sanitizeSettings, sanitizeCard, sanitizeState, sanitizeLog, cleanTags, wellFormed, VIA, HOW, MAX_THINK } from '../js/io.js';
-import { check, analyze, syllables, plain, variants, sameSpelling, codeLabel, retone, letterSwaps, spellingChoices } from '../js/viet.js';
+import { check, analyze, syllables, plain, variants, sameSpelling, codeLabel, retone, letterSwaps, spellingChoices, findWord } from '../js/viet.js';
 import { AGAIN, HARD, GOOD, EASY, freshState, rate, preview, spanWords, dayStart, buildSession, requeue, slips, nextDue, lists, scheduled } from '../js/srs.js';
 import { parseCsv, cardsFromCsv, planImport, planSync, toCsv } from '../js/csv.js';
 import { API, MASTER, PROGRESS, MAX_MASTER, repoName, keyOf, toBase64, fromBase64, readMaster, readProgress, writeProgress, progressSummary, needsReview, trouble, digest, markOf } from '../js/cloud.js';
@@ -629,6 +629,48 @@ async function run() {
     ok(report({ cards, states: all, log, settings: both, now: T0 }).days[BACK - 1].mastered === 0, 'with Writing on too, a word needs both ways mastered');
   });
 
+  await test('sentences 0.10.0: a card carries an example sentence; files, sync and the answer log keep it', () => {
+    // where the word stands in its sentence: whole syllables, any case, either spelling
+    const at = (s, vi) => { const w = findWord(s, vi); return w ? s.slice(w.at, w.at + w.len) : null; };
+    ok(at('Tôi bị đau đầu.', 'Đầu') === 'đầu' && at('Đầu tôi đau.', 'đầu') === 'Đầu', 'any case: ' + at('Tôi bị đau đầu.', 'Đầu'));
+    ok(at('Tin tôi đi.', 'in') === null && at('Tôi in 100 trang.', 'in') === 'in', 'whole syllables only');
+    ok(at('Cám ơn con nhiều.', 'cảm ơn / cám ơn') === 'Cám ơn' && at('Anh  em tôi', 'anh em') === 'Anh  em', 'alternatives, and spaces between syllables');
+    ok(at('Có (dấu) ngoặc.', '(dấu)') === '(dấu)' && at('', 'a') === null && at('abc', '') === null, 'punctuation in the word is matched as itself; empty finds nothing');
+    ok(at('Tôi đi học.', 'đi học') === 'đi học' && at('Tôi đi học.', 'học đi') === null, 'a phrase in order');
+    // a card keeps its sentence; a blank one adds nothing, so old cards look the same
+    const c = sanitizeCard({ id: 's1', vi: 'đầu', en: 'head', ex: '  Tôi bị đau đầu. ', exEn: 'I have a headache.', added: T0 });
+    ok(c.ex === 'Tôi bị đau đầu.' && c.exEn === 'I have a headache.', 'kept, trimmed: ' + JSON.stringify(c));
+    const bare = sanitizeCard({ id: 's2', vi: 'mắt', en: 'eye', ex: '   ', exEn: 7, added: T0 });
+    ok(!('ex' in bare) && !('exEn' in bare), 'blank or not text: left out');
+    ok(sanitizeCard({ id: 's3', vi: 'a', ex: 'x'.repeat(400), added: T0 }).ex.length === 300, 'cut at 300');
+    // a list file's example columns; "Example" is no longer read as the note
+    const read = cardsFromCsv('vi,en,note,tags,example,example_en\nđầu,head,,Body,Tôi bị đau đầu.,I have a headache.\nmắt,eye,,Body,,\n');
+    ok(read.cols.includes('ex') && read.cols.includes('exEn') && read.cards[0].ex === 'Tôi bị đau đầu.' && read.cards[0].exEn === 'I have a headache.' && read.cards[1].ex === '', 'columns read: ' + JSON.stringify(read.cards[0]));
+    const old = cardsFromCsv('Vietnamese,English,Notes,Example\nnhà,house,a note,Nhà tôi nhỏ.\n');
+    ok(old.cards[0].note === 'a note' && old.cards[0].ex === 'Nhà tôi nhỏ.', 'Notes stays the note, Example is the sentence: ' + JSON.stringify(old.cards[0]));
+    const back = cardsFromCsv(toCsv([{ vi: 'đầu', en: 'head', note: '', tags: ['Body'], ex: '=đau đầu, "rất" đau', exEn: 'a headache' }])).cards[0];
+    ok(back.ex === '=đau đầu, "rất" đau' && back.exEn === 'a headache', 'export → import, formula guard and quotes included: ' + JSON.stringify(back));
+    // sync: a new or changed sentence comes in; a blank cell clears it; a file without the columns leaves it alone
+    const here = [{ id: 'a', vi: 'đầu', en: 'head', note: '', tags: ['Body'], added: T0, order: 0 },
+      { id: 'b', vi: 'mắt', en: 'eye', note: '', tags: ['Body'], ex: 'Mắt tôi mỏi.', exEn: 'My eyes are tired.', added: T0, order: 1 }];
+    const p = planSync(here, read.cards, read.cols);
+    const a = p.update.find((x) => x.id === 'a'), b = p.update.find((x) => x.id === 'b');
+    ok(a && a.ex === 'Tôi bị đau đầu.' && b && !b.ex && !b.exEn && p.counts.example === 1 && p.counts.clearExample === 1, 'in and cleared: ' + JSON.stringify(p.counts));
+    const none = planSync(here, cardsFromCsv('vi,en\nmắt,eye\n').cards, ['vi', 'en']);
+    const nb = none.update.find((x) => x.id === 'b');
+    ok(nb && nb.ex === 'Mắt tôi mỏi.' && nb.exEn === 'My eyes are tired.' && none.counts.example === 0 && none.counts.clearExample === 0, 'no example column: the sentence here stays: ' + JSON.stringify(none.counts));
+    const edited = [{ ...here[0], ex: 'Đầu tôi đau quá.' }];
+    const base = cardsFromCsv('vi,en,note,tags,example,example_en\nđầu,head,,Body,Tôi bị đau đầu.,I have a headache.\n').cards;
+    ok(!planSync(edited, base, read.cols, base).update.length, 'cloud: a sentence edited here stays while the list’s is unchanged');
+    // a big sentence update waits for a tap, like other edits; many cleared sentences too
+    ok(needsReview({ counts: { example: 58, remove: 0 } }, { odd: [], cut: false }, { size: 1129 }) === 'edits'
+      && needsReview({ counts: { example: 57, remove: 0 } }, { odd: [], cut: false }, { size: 1129 }) === ''
+      && needsReview({ counts: { clearExample: 11, remove: 0 } }, { odd: [], cut: false }) === 'clears', 'review rules count sentences');
+    // the answer log marks an answer given after the hint, and nothing else
+    const e = { id: 'l1', key: 's1:mean', at: 5, rating: 2, mistakes: [], answer: '' };
+    ok(sanitizeLog({ ...e, hint: true }).hint === true && !('hint' in sanitizeLog({ ...e, hint: 'yes' })) && !('hint' in sanitizeLog(e)), 'hint: true only');
+  });
+
   await test('records 0.8.0: answers keep where, how and how long; Practice and Flashcards never count as scheduled work', () => {
     const base = { id: 'l1', key: 'a1:mean', at: 5, rating: 3, mistakes: [], answer: '' };
     const l = sanitizeLog({ ...base, via: 'practice', how: 'pick', front: 'en', ms: 2300 });
@@ -692,7 +734,7 @@ async function run() {
     ok(p.add.length === 1 && p.add[0].vi === 'nhà' && p.add[0].order === 1 && p.add[0].tags.join('|') === 'D|E' && p.add[0].en === 'house', 'one new word, in file order, with every row\'s lists: ' + JSON.stringify(p.add));
     const b = p.update.find((c) => c.id === 'b');
     ok(b && b.vi === 'Xin chào' && b.en === 'hello' && b.note === 'said to elders' && b.tags.join('|') === 'B|D' && b.order === 0 && b.added === T0, 'a word here takes the file\'s text and lists, keeps its id: ' + JSON.stringify(b));
-    ok(JSON.stringify(p.counts) === JSON.stringify({ add: 1, spelling: 1, meaning: 1, note: 1, clearMeaning: 0, clearNote: 0, lists: 1, leave: 1, remove: 0 }) && !p.remove.length, 'counts ' + JSON.stringify(p.counts));
+    ok(JSON.stringify(p.counts) === JSON.stringify({ add: 1, spelling: 1, meaning: 1, note: 1, clearMeaning: 0, clearNote: 0, lists: 1, leave: 1, remove: 0, example: 0, clearExample: 0 }) && !p.remove.length, 'counts ' + JSON.stringify(p.counts));
     const lists = Object.fromEntries(p.lists.map((l) => [l.tag, l.plus + '/' + l.minus]));
     ok(lists.A === '0/1' && lists.D === '2/0' && lists.E === '1/0' && !lists.B && !lists.C, 'list changes ' + JSON.stringify(lists));
     const a = p.update.find((c) => c.id === 'a'), c = p.update.find((x) => x.id === 'c');
