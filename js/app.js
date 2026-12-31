@@ -21,7 +21,7 @@ import { watchVoices, currentVoice, say, setVoiceChoice, voicesOffered, voiceQua
 import { watchSwipe, SWIPE_MIN } from './swipe.js';
 import {
   studySets, setCards, wordStatus, progress, learnRound, meaningChoices, flashStart, flashCard, flashDone, flashAnswer, flashUndo,
-  flashKeepGoing, ROUND, practiceOrder, practiceItems, practiceNext, report, troubleWords, BACK, SLOW, newToday,
+  flashKeepGoing, ROUND, practiceOrder, practiceItems, practiceNext, report, troubleWords, BACK, SLOW, SLOW_MIN, RECOVERED, newToday,
 } from './study.js';
 
 // Test mode (?test=1) only on this computer, never on the live site: no service worker (so the files on disk always
@@ -715,11 +715,11 @@ async function renderProgress() {
     h('div', { class: 'card' },
       h('div', { class: 'top' }, h('h2', { text: 'Trouble words' }), h('span', { text: `last ${BACK} days` })),
       h('h3', { text: 'Most missed' }),
-      rep.missed.length ? troubleList(rep.missed, (e) => `missed ${e.n}×`) : h('p', { class: 'muted', text: `No misses in the last ${BACK} days.` }),
+      rep.missed.length ? troubleList(rep.missed, (e) => `missed on ${plural(e.days, 'day')}`) : h('p', { class: 'muted', text: `Nothing to list: no misses in the last ${BACK} days that you haven’t got right since.` }),
       h('h3', { text: 'Slowest to answer' }),
-      rep.slow.length ? troubleList(rep.slow, (e) => `${(e.ms / 1000).toFixed(1)} s`) : h('p', { class: 'muted', text: `No word took ${SLOW / 1000} seconds or more.` }),
+      rep.slow.length ? troubleList(rep.slow, (e) => `${(e.ms / 1000).toFixed(1)} s`) : h('p', { class: 'muted', text: `No word typically takes ${SLOW / 1000} seconds or more.` }),
       words.length ? h('button', { type: 'button', class: 'primary drill', onclick: () => startPractice(app.pendingDrill) }, `Practice these · ${plural(words.length, 'word')}`) : null,
-      h('p', { class: 'hint', text: `Slowest: your typical time to the first response (a tap, a check, a flip), when it's ${SLOW / 1000} seconds or more; times are kept from version 0.8.0 on. Practice these is Practice again on these words: it never changes your schedule.` })),
+      h('p', { class: 'hint', text: `Most missed: the words missed on the most different days, latest first; a word leaves once you’ve got it right on ${RECOVERED} later days. Slowest: your typical time to the first response (a tap, a check, a flip), when it's ${SLOW / 1000} seconds or more over at least ${SLOW_MIN} answers; times are kept from version 0.8.0 on. Practice these is Practice again on these words: it never changes your schedule.` })),
   );
 }
 
@@ -970,7 +970,9 @@ const hearBtn = (text) => (currentVoice() ? h('button', { type: 'button', class:
 // A card can carry a sentence that uses its word (ex) and the sentence's English (exEn). After an answer the card shows
 // both, the word in bold. Before one, the Sentence button shows the Vietnamese sentence as a hint: on a Writing card
 // with the word blanked out (it is the answer), on a Meaning card read aloud too. A right answer after the hint counts
-// as Hard, not Good, so the word comes back a little sooner, and the answer log marks it (hint).
+// as Hard, not Good, so the word comes back a little sooner, and the answer log marks it (hint). Once the sentence is
+// on screen (after the hint on a Meaning card, after any answer), the button says it again, as often as you like
+// (v0.10.1); after an answer that is no hint.
 
 /** The sentence's text with the card's word in bold, or blanked out. */
 function sentenceParts(card, blank = false) {
@@ -987,7 +989,10 @@ const exampleBlock = (card) => (card.ex ? h('div', { class: 'example' },
 /** The example under a practice answer: the hint above (if shown) goes, so the sentence isn't there twice. */
 function answerExample(card) {
   const r = app.session;
-  if (r && r.ui) r.ui.prompt.querySelectorAll('.hint-ex').forEach((e) => e.remove());
+  if (r && r.ui) {
+    r.ui.prompt.querySelectorAll('.hint-ex').forEach((e) => e.remove());
+    sentenceReplays(true);
+  }
   return exampleBlock(card);
 }
 
@@ -998,13 +1003,26 @@ function sentenceBtn(item) {
   return h('button', { type: 'button', class: 'small sentence', onclick: () => showSentence() }, '💬 Sentence');
 }
 
-/** The hint: the sentence under the word, above any choices, once per question. */
+/** The Sentence button once its sentence has been shown: it says it again (off when that can't be: no voice, or a Writing card still unanswered). */
+function sentenceReplays(can) {
+  app.session.ui.prompt.querySelectorAll('button.sentence').forEach((b) => {
+    b.disabled = !can || !currentVoice();
+    if (can) { b.textContent = '🔊 Sentence'; b.setAttribute('aria-label', 'Hear the sentence'); }
+  });
+}
+
+/** The Sentence button (or S): before an answer, the hint: the sentence under the word, above any choices. After that, it says the sentence again. */
 function showSentence() {
   const r = app.session;
-  if (!r || !r.current || r.hinted || !['ask', 'pick', 'mpick'].includes(r.phase) || !r.current.card.ex) return;
-  const card = r.current.card, blank = r.current.kind === 'spell';
+  if (!r || !r.current || !r.current.card.ex) return;
+  const card = r.current.card, asking = ['ask', 'pick', 'mpick'].includes(r.phase), blank = asking && r.current.kind === 'spell';
+  if (!asking || r.hinted) { // a tap to hear it again; never on an unanswered Writing card, where it would say the answer
+    if (!blank) say(card.ex);
+    if (!asking && !r.ui.input.hidden) r.ui.input.focus({ preventScroll: true });
+    return;
+  }
   r.hinted = true;
-  r.ui.prompt.querySelectorAll('button.sentence').forEach((b) => { b.disabled = true; });
+  sentenceReplays(!blank);
   r.ui.prompt.append(h('p', { class: 'ex-vi hint-ex', lang: 'vi' }, sentenceParts(card, blank)));
   if (!blank && app.settings.sayPrompt) say(card.ex);
   if (blank && !r.ui.input.hidden) r.ui.input.focus({ preventScroll: true });
@@ -1328,7 +1346,7 @@ function undo() {
 
 /**
  * Keys on a computer. Picking a spelling: 1–4. Meaning cards: Space or Enter shows the meaning, then 1–4 rate it
- * (Enter = Good, or Hard after the sentence hint). S shows the example sentence. Ctrl+Z or ⌘Z
+ * (Enter = Good, or Hard after the sentence hint). S shows the example sentence, then says it again. Ctrl+Z or ⌘Z
  * takes back the last answer, except while the answer box has text in it (there it undoes typing, as usual).
  */
 function onKey(e) {

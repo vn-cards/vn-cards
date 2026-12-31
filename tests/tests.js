@@ -16,7 +16,7 @@ import { swipeVerdict, watchSwipe, SWIPE_MIN, TAP_MAX } from '../js/swipe.js';
 import {
   REVIEW, ROUND, wordStatus, progress, studySets, setCards, shuffled, learnRound, meaningText, meaningChoices,
   flashStart, flashCard, flashDone, flashAnswer, flashUndo, flashKeepGoing, practiceOrder, practiceItems, practiceNext,
-  report, troubleWords, replay, AHEAD, BACK, SLOW, newToday,
+  report, troubleWords, replay, AHEAD, BACK, TOP, SLOW, SLOW_MIN, RECOVERED, newToday,
 } from '../js/study.js';
 
 const out = document.getElementById('out');
@@ -594,6 +594,34 @@ async function run() {
     const noToday = report({ cards, states, log: log.filter((l) => l.at < dayStart(T0) - 10 * MIN), settings: meanOnly, now: T0 });
     ok(noToday.streak === 1 && noToday.coming[0].done === 0, 'before today’s first answer the streak runs to yesterday: ' + noToday.streak);
     ok(report({ cards, states: [], log: [], settings: meanOnly, now: T0 }).streak === 0, 'no answers: no streak');
+  });
+
+  await test('progress 0.10.1: trouble words go by days missed, recent first; recovered words and one-off slow answers stay out', () => {
+    const cards = deck(TOP + 6);
+    let n = 0;
+    const log = [];
+    const ans = (card, daysAgo, rating, ms, min = 0) => log.push({ id: 'l' + n++, key: card + ':mean', at: T0 - daysAgo * DAY - min * MIN, rating, mistakes: [], answer: '', via: 'today', ...(ms ? { ms } : {}) });
+    const list = () => report({ cards, states: [], log, settings: sanitizeSettings({ spell: false }), now: T0 });
+    const ids = (r) => r.missed.map((e) => e.card.id).join();
+    for (let i = 1; i <= 5; i++) ans('w0', 6, AGAIN, 0, i); // five misses in one sitting: one day
+    ans('w1', 9, AGAIN); ans('w1', 5, AGAIN); // two days
+    ans('w2', 9, AGAIN); ans('w2', 2, AGAIN); // two days, the latest
+    ok(ids(list()) === 'w2,w1,w0', 'days missed first, then the latest: ' + ids(list()));
+    ok(list().missed[2].days === 1 && list().missed[2].n === 5 && list().missed[0].days === 2, 'days and misses are both kept');
+    ans('w1', 5, GOOD, 0, -5); // right later the same day: not a later day
+    for (let i = 0; i < RECOVERED; i++) ans('w1', 3, GOOD, 0, i); // several right on one day: one day
+    ans('w1', 2, HARD);
+    ok(ids(list()) === 'w2,w1,w0', 'right on only two later days: still listed');
+    ans('w1', 1, GOOD);
+    ok(ids(list()) === 'w2,w0', 'right on ' + RECOVERED + ' later days: recovered, off the list: ' + ids(list()));
+    ans('w1', 0, AGAIN);
+    ok(ids(list()) === 'w1,w2,w0' && list().missed[0].days === 3, 'missed again: back, with its earlier days');
+    ans('w3', 1, GOOD, 9000); ans('w3', 2, GOOD, 9000);
+    ok(!list().slow.length, 'fewer than ' + SLOW_MIN + ' timed answers: not called slow');
+    ans('w3', 3, GOOD, 9000);
+    ok(list().slow.map((e) => e.card.id).join() === 'w3', SLOW_MIN + ' timed answers: slow');
+    for (let i = 4; i < TOP + 6; i++) ans('w' + i, 1, AGAIN, 0, i);
+    ok(list().missed.length === TOP, 'at most ' + TOP);
   });
 
   await test('progress 0.9.1: words known each day, rebuilt by replaying the answers; a mismatch is left out, not guessed', () => {

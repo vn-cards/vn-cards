@@ -201,6 +201,8 @@ export const AHEAD = 7; // days of reviews coming up
 export const BACK = 30; // days of answers looked back over
 export const TOP = 10; // words in each trouble list
 export const SLOW = 3000; // a word is slow at 3 seconds or more to the first response (median of its answers)
+export const SLOW_MIN = 3; // timed answers a word needs before it can be called slow
+export const RECOVERED = 3; // a missed word leaves the list once it's been right on this many days since its last miss day
 
 /** Study days from `today` (a study day's start) to t's day: a day starts at 3 am; rounding absorbs a clock change's 23 or 25 hours. */
 const dayOffset = (t, today) => Math.round((dayStart(t) - today) / DAY);
@@ -216,8 +218,9 @@ const median = (xs) => { const s = [...xs].sort((a, b) => a - b), m = s.length >
  *   by replay(); unknown = words left out of those two because their replay didn't match.
  * - streak: days in a row with an answer, up to today (or up to yesterday, until today's first answer).
  * - week: { answers, right } over the last 7 days; words: { words, new, learning, mastered } over every card.
- * - missed: up to TOP words missed in the last BACK days, most first, [{ card, n, last }].
- * - slow: up to TOP words with a median time to the first response of SLOW or more, slowest first, [{ card, ms, n }].
+ * - missed: up to TOP words missed in the last BACK days and not recovered since (RECOVERED), by the number of different
+ *   days missed (a bad sitting counts once), then the latest miss first, [{ card, days, n, last }].
+ * - slow: up to TOP words with a median time to the first response of SLOW or more over at least SLOW_MIN answers, slowest first, [{ card, ms, n }].
  * Answers dated after `now` (a wrong clock) are left out everywhere; deleted words, from the trouble lists.
  */
 export function report({ cards, states, log, settings, now }) {
@@ -234,7 +237,7 @@ export function report({ cards, states, log, settings, now }) {
   const days = Array.from({ length: BACK }, (_, i) => ({ day: dayAt(i - BACK + 1), right: 0, missed: 0, started: 0 }));
   const dayOf = (t) => { const i = dayOffset(t, today) + BACK - 1; return t <= now && i >= 0 && i < BACK ? days[i] : null; };
   const answered = new Set(); // day offsets with an answer, for the streak (it can be longer than BACK)
-  const per = new Map(); // card id → { n: misses, last: last miss, ms: answer times }
+  const per = new Map(); // card id → { n: misses, last: last miss, bad / good: the days with a miss / a right answer, ms: answer times }
   for (const l of log) {
     if (!(l.at <= now)) continue;
     answered.add(dayOffset(l.at, today));
@@ -245,7 +248,8 @@ export function report({ cards, states, log, settings, now }) {
     if (d === days[BACK - 1] && scheduled(l)) coming[0].done++;
     const key = String(l.key), id = key.slice(0, key.lastIndexOf(':'));
     if (!cardById.has(id)) continue;
-    const e = per.get(id) || { n: 0, last: 0, ms: [] };
+    const e = per.get(id) || { n: 0, last: 0, bad: new Set(), good: new Set(), ms: [] };
+    (miss ? e.bad : e.good).add(d.day);
     if (miss) { e.n++; e.last = Math.max(e.last, l.at); }
     if (Number.isFinite(l.ms)) e.ms.push(l.ms);
     per.set(id, e);
@@ -257,9 +261,11 @@ export function report({ cards, states, log, settings, now }) {
   for (let i = answered.has(0) ? 0 : -1; answered.has(i); i--) streak++;
   const week = days.slice(-7).reduce((w, d) => ({ answers: w.answers + d.right + d.missed, right: w.right + d.right }), { answers: 0, right: 0 });
   const entries = [...per].map(([id, e]) => ({ card: cardById.get(id), ...e }));
-  const missed = entries.filter((e) => e.n).sort((a, b) => b.n - a.n || b.last - a.last || byOrder(a.card, b.card))
-    .slice(0, TOP).map((e) => ({ card: e.card, n: e.n, last: e.last }));
-  const slow = entries.filter((e) => e.ms.length).map((e) => ({ card: e.card, ms: median(e.ms), n: e.ms.length }))
+  const recovered = (e) => { const lastDay = Math.max(...e.bad); return [...e.good].filter((day) => day > lastDay).length >= RECOVERED; };
+  const missed = entries.filter((e) => e.n && !recovered(e))
+    .sort((a, b) => b.bad.size - a.bad.size || b.last - a.last || byOrder(a.card, b.card))
+    .slice(0, TOP).map((e) => ({ card: e.card, days: e.bad.size, n: e.n, last: e.last }));
+  const slow = entries.filter((e) => e.ms.length >= SLOW_MIN).map((e) => ({ card: e.card, ms: median(e.ms), n: e.ms.length }))
     .filter((e) => e.ms >= SLOW).sort((a, b) => b.ms - a.ms || byOrder(a.card, b.card)).slice(0, TOP);
   const stateById = new Map(states.map((s) => [s.id, s]));
   const { steps, bad } = replay(states, log);
